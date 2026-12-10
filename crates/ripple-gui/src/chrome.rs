@@ -109,7 +109,7 @@ impl Ui {
                         ui.tab = tab;
                         ui.dropdown_open = false;
                         ui.confirm_delete = None;
-                        window.blur(); // ends any text editing
+                        window.blur(cx); // ends any text editing
                         cx.notify();
                     }))
                     .child(label)

@@ -18,7 +18,7 @@ impl Ui {
             // clicking anywhere else ends the editing; clicks on the rows below are inside
             .on_mouse_down_out(cx.listener(|ui, _, window, cx| {
                 if ui.font_focused {
-                    window.blur();
+                    window.blur(cx);
                     cx.notify();
                 }
             }))

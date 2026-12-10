@@ -139,7 +139,7 @@ impl Ui {
                                 self.text_field(InputId::Hex, "hex-input", 110., "#rrggbb".into(), cx)
                                     .on_mouse_down_out(cx.listener(|ui, _, window, cx| {
                                         if ui.hex_focused {
-                                            window.blur();
+                                            window.blur(cx);
                                             cx.notify();
                                         }
                                     })),

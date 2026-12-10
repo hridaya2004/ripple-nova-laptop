@@ -26,9 +26,9 @@ use std::time::Duration;
 
 use gpui::{
     canvas, deferred, div, fill, img, point, prelude::*, px, quad, relative, rgb, rgba, size,
-    AnyElement, App, Application, BorderStyle, Bounds, Context, Corners, Div, Edges, ElementId,
-    FocusHandle, Image, ImageFormat, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    PathBuilder, Pixels, ResizeEdge, SharedString, Stateful, TitlebarOptions, Window, WindowBounds,
+    AnyElement, App, BorderStyle, Bounds, Context, Corners, Div, Edges, ElementId, FocusHandle,
+    Image, ImageFormat, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, PathBuilder,
+    Pixels, QuitMode, ResizeEdge, SharedString, Stateful, TitlebarOptions, Window, WindowBounds,
     WindowDecorations, WindowOptions,
 };
 use hw::{FanMode, Field, Hw, Snapshot, STOCK_PROFILES};
@@ -387,7 +387,7 @@ impl Ui {
             Outcome::Nothing => {}
             Outcome::Changed => self.font_sel = 0,
             // the field shows its value again on the next render, once it has lost the focus
-            Outcome::Cancel => window.blur(),
+            Outcome::Cancel => window.blur(cx),
             Outcome::Up => self.font_sel = self.font_sel.saturating_sub(1),
             Outcome::Down => {
                 let last = self.font_rows().0.len().saturating_sub(1);
@@ -416,7 +416,7 @@ impl Ui {
         }
         let hsv = Hsv::from_levels(levels);
         self.act(cx, move |hw| hw.set_keyboard(hsv));
-        window.blur();
+        window.blur(cx);
     }
 
     /// What the font typeahead offers (`None` is the system default) and how many match in all.
@@ -450,7 +450,7 @@ impl Ui {
     fn pick_font(&mut self, font: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.font = font;
         self.save_settings(cx);
-        window.blur(); // the field shows the saved family again
+        window.blur(cx); // the field shows the saved family again
     }
 
     /// A single-line text field: accent border while edited, the text with a caret, or a placeholder.
@@ -491,7 +491,7 @@ impl Ui {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |_, _, window, cx| {
-                    click.focus(window);
+                    click.focus(window, cx);
                     cx.notify();
                 }),
             )
@@ -760,19 +760,16 @@ fn main() {
         std::thread::sleep(Duration::from_secs(1));
     });
     let start = Start::from_args();
-    Application::new().run(move |cx: &mut App| {
-        // gpui stops its event loop when the last window closes (measured on Wayland), so closing the window
-        // ends the process: the popups live in the daemon, the tray icon in its own helper.
-        cx.on_window_closed(|cx| {
-            if cx.windows().is_empty() {
-                cx.quit();
+    // Closing the last window ends the process: the popups live in the daemon, the tray icon in its own helper.
+    let app = gpui_platform::application().with_quit_mode(QuitMode::LastWindowClosed);
+    app.run(move |cx: &mut App| {
+        let opened = open_main_window(cx, shared.clone(), start);
+        cx.spawn(async move |cx| {
+            if !opened.await {
+                cx.update(|cx| cx.quit());
             }
         })
         .detach();
-        if !open_main_window(cx, shared.clone(), start) {
-            cx.quit();
-            return;
-        }
         cx.activate(true);
         // Whoever lives in the user's session (the tray, the launcher) can ask the window to come forward or close.
         if let Some(commands) = commands {
@@ -780,13 +777,11 @@ fn main() {
             cx.spawn(async move |cx| loop {
                 while let Ok(cmd) = commands.try_recv() {
                     let shared = shared.clone();
-                    let alive = cx.update(|cx| match cmd {
+                    // gpui 0.3 cancels foreground tasks when the app goes, so no liveness check is needed
+                    cx.update(|cx| match cmd {
                         remote::Cmd::Quit => cx.quit(),
                         remote::Cmd::Show => show_window(cx, shared),
                     });
-                    if alive.is_err() {
-                        return; // the app is gone
-                    }
                 }
                 cx.background_executor()
                     .timer(Duration::from_millis(150))
@@ -797,8 +792,8 @@ fn main() {
     });
 }
 
-/// Open the window; false (after saying why) when the display refuses it.
-fn open_main_window(cx: &mut App, shared: Arc<Shared>, start: Start) -> bool {
+/// Open the window; resolves to false (after saying why) when the display refuses it.
+fn open_main_window(cx: &mut App, shared: Arc<Shared>, start: Start) -> gpui::Task<bool> {
     let (w, h) = start.size.unwrap_or((860., 640.));
     let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
     let opened = cx.open_window(
@@ -818,19 +813,22 @@ fn open_main_window(cx: &mut App, shared: Arc<Shared>, start: Start) -> bool {
             let ui = cx.new(|cx| Ui::new(shared, start, cx));
             if start.open {
                 // --open: the field of the tab, so it can be tried (and screenshotted) in its editing state
-                ui.update(cx, |ui, _| match start.tab {
-                    Tab::Settings => window.focus(&ui.font_focus),
-                    Tab::Keyboard => window.focus(&ui.hex_focus),
+                ui.update(cx, |ui, cx| match start.tab {
+                    Tab::Settings => window.focus(&ui.font_focus, cx),
+                    Tab::Keyboard => window.focus(&ui.hex_focus, cx),
                     _ => {}
                 });
             }
             ui
         },
     );
-    if let Err(e) = &opened {
-        eprintln!("error: could not open the window: {e}");
-    }
-    opened.is_ok()
+    cx.spawn(async move |_| {
+        let opened = opened.await;
+        if let Err(e) = &opened {
+            eprintln!("error: could not open the window: {e}");
+        }
+        opened.is_ok()
+    })
 }
 
 /// `show` (the tray click, the menu launcher): get a usable window in front of the user. Measured on native
@@ -846,13 +844,19 @@ fn show_window(cx: &mut App, shared: Arc<Shared>) {
     if active {
         return;
     }
-    if !open_main_window(cx, shared, Start::plain()) {
-        return; // keep the old one: it is better than none
-    }
-    for w in old {
-        let _ = w.update(cx, |_, window, _| window.remove_window());
-    }
-    cx.activate(true);
+    let opened = open_main_window(cx, shared, Start::plain());
+    cx.spawn(async move |cx| {
+        if !opened.await {
+            return; // keep the old one: it is better than none
+        }
+        cx.update(|cx| {
+            for w in old {
+                let _ = w.update(cx, |_, window, _| window.remove_window());
+            }
+            cx.activate(true);
+        });
+    })
+    .detach();
 }
 
 #[cfg(test)]
