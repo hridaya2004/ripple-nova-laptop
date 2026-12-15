@@ -40,7 +40,7 @@ impl Ui {
             div()
                 .child(label.to_string())
                 .child(note(p, what.to_string())),
-            switch(p, id, on).on_click(cx.listener(move |ui, _, _, cx| toggle(ui, cx))),
+            switch(id, on).on_click(cx.listener(move |ui, _, _, cx| toggle(ui, cx))),
         )
     }
 
@@ -136,7 +136,7 @@ impl Ui {
                             .gap_2()
                             .children(colours.iter().enumerate().map(|(i, h)| swatch(i, *h))),
                     )
-                    .child(button(p, "lb-off", "Off", false).on_click(
+                    .child(button("lb-off", "Off", false).on_click(
                         cx.listener(|ui, _, _, cx| ui.act(cx, |hw| hw.set_lightbar(None))),
                     )),
             );

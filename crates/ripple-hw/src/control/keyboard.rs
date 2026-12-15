@@ -150,6 +150,27 @@ pub fn keyboard_off(ec: &mut dyn EcAccess) -> HwResult<u8> {
     Ok(level)
 }
 
+/// `keyboard_off`, and the level it had saved in the config to come back to.
+pub fn keyboard_off_remembered(ec: &mut dyn EcAccess) -> HwResult<()> {
+    let level = keyboard_off(ec)?;
+    if level > 0 {
+        Config::update(|c| {
+            c.keyboard_level = Some(level);
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
+/// Set the colour and save the exact choice (the EC keeps only per-channel levels, not the hue).
+pub fn set_keyboard_remembered(ec: &mut dyn EcAccess, hsv: Hsv) -> HwResult<()> {
+    set_keyboard_hsv(ec, hsv)?;
+    Config::update(|c| {
+        c.keyboard = Some(hsv);
+        Ok(())
+    })
+}
+
 /// Back on at `was` (the level before it went off; full when unknown), unless it is already on.
 pub fn keyboard_on(ec: &mut dyn EcAccess, was: Option<u8>) -> HwResult<()> {
     if keyboard_backlight(ec)? == 0 {

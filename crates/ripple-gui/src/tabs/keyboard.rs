@@ -116,9 +116,9 @@ impl Ui {
                 div()
                     .flex()
                     .gap_2()
-                    .child(button(p, "kb-static", "Colour", s.kb_level > 0 && !s.rainbow).on_click(cx.listener(|ui, _, _, cx| ui.act(cx, |hw| hw.set_rainbow(false)))))
-                    .child(button(p, "kb-rainbow", "Rainbow", s.kb_level > 0 && s.rainbow).on_click(cx.listener(|ui, _, _, cx| ui.act(cx, |hw| hw.set_rainbow(true)))))
-                    .child(button(p, "kb-off", "Off", s.kb_level == 0).on_click(cx.listener(|ui, _, _, cx| ui.act(cx, |hw| hw.set_keyboard_off())))),
+                    .child(button("kb-static", "Colour", s.kb_level > 0 && !s.rainbow).on_click(cx.listener(|ui, _, _, cx| ui.act(cx, |hw| hw.set_rainbow(false)))))
+                    .child(button("kb-rainbow", "Rainbow", s.kb_level > 0 && s.rainbow).on_click(cx.listener(|ui, _, _, cx| ui.act(cx, |hw| hw.set_rainbow(true)))))
+                    .child(button("kb-off", "Off", s.kb_level == 0).on_click(cx.listener(|ui, _, _, cx| ui.act(cx, |hw| hw.set_keyboard_off())))),
             )
             .child(note(p, "Rainbow is the firmware's own static effect. Off is the backlight level, so the Fn keys bring it back too; picking a colour lights it again."));
 
@@ -136,7 +136,7 @@ impl Ui {
                             .gap_3()
                             .child(div().size_8().rounded_md().bg(rgb(shown)).border_1().border_color(rgb(p.border)))
                             .child(
-                                self.text_field(InputId::Hex, "hex-input", 110., "#rrggbb".into(), cx)
+                                self.text_field(InputId::Hex, 110., cx)
                                     .on_mouse_down_out(cx.listener(|ui, _, window, cx| {
                                         if ui.hex_focused {
                                             window.blur(cx);

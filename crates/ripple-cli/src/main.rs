@@ -39,8 +39,16 @@ pub enum Backend {
     Acpi,
     /// WMBC GetSetULong via /proc/acpi/call (needs sudo)
     Wmi,
-    /// uniwill-laptop kernel driver (sensors, lightbar, battery charge modes)
-    Sysfs,
+}
+
+impl From<ModeChoice> for ripple_core::modes::OperatingMode {
+    fn from(m: ModeChoice) -> Self {
+        match m {
+            ModeChoice::Office => Self::Office,
+            ModeChoice::Gaming => Self::Gaming,
+            ModeChoice::Turbo => Self::Turbo,
+        }
+    }
 }
 
 #[derive(Copy, Clone, PartialEq, Eq, ValueEnum)]
@@ -102,7 +110,7 @@ pub enum Command {
         #[command(subcommand)]
         cmd: RgbCmd,
     },
-    /// Battery charge mode (charge limits are a TODO)
+    /// Battery charge mode
     Battery {
         #[command(subcommand)]
         cmd: BatteryCmd,
@@ -340,9 +348,6 @@ pub enum RgbCmd {
 pub enum BatteryCmd {
     /// Show the current battery charge mode
     Get,
-    // TODO(charge-limit): parked for now, see commands.rs `battery`.
-    // /// Set charge limit 0..=100 (EC registers; kernel threshold attr if present)
-    // ChargeLimit { percent: u8 },
     /// Set the battery charge mode
     ///
     /// OEM names map onto the kernel `charge_types` interface:

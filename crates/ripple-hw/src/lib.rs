@@ -2,7 +2,7 @@
 //!
 //! * [`EcAccess`] — the trait every backend implements (byte r/w with pacing,
 //!   read-before-write and retry safety rules).
-//! * `AcpiCallEc` / `WmiEc` / `SysfsEc` — Linux backends (`linux` module).
+//! * `AcpiCallEc` / `WmiEc` — the EC backends; `SysfsEc` — the kernel driver's attributes (`linux` module).
 //! * [`require_root`] — every real hardware path needs root.
 
 #[cfg(target_os = "linux")]

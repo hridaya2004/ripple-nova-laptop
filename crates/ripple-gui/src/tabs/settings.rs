@@ -3,9 +3,6 @@
 use crate::*;
 
 impl Ui {
-    /// Font select: same popover pattern as the profile dropdown. Every installed family is listed
-    /// (virtualized, so hundreds of entries stay fast) and drawn in its own font. The first entry
-    /// is the default, the system monospace font.
     /// The font field. While it is being edited the typeahead floats over what is below it and takes no
     /// layout space (`deferred`, like the profile dropdown): the page does not move.
     pub(crate) fn font_field(&self, cx: &mut Context<Self>) -> Div {
@@ -22,15 +19,15 @@ impl Ui {
                     cx.notify();
                 }
             }))
-            .child(self.text_field(InputId::Font, "font-input", W, default_label.clone(), cx));
+            .child(self.text_field(InputId::Font, W, cx));
         if !self.font_focused {
             return wrap;
         }
-        let (rows, total) = self.font_rows();
+        let (rows, total) = self.font_rows(cx);
         let sel = self.font_sel.min(rows.len().saturating_sub(1));
         let mut list = div()
             .absolute()
-            .top(px(36.))
+            .top(px(POPUP_TOP))
             .left_0()
             .w(px(W))
             .flex()
@@ -79,7 +76,7 @@ impl Ui {
                     .child("No installed font matches"),
             );
         }
-        let typed = !self.font.text().trim().is_empty();
+        let typed = !self.font.read(cx).value().trim().is_empty();
         let count = if typed {
             format!("{total} matches, showing {}", rows.len())
         } else {
@@ -93,28 +90,26 @@ impl Ui {
 
     pub(crate) fn settings_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.p();
-        let light = self.settings.light;
+        let light = self.light();
 
         let theme = section(p, "Theme").child(
             div()
                 .flex()
                 .gap_2()
-                .child(
-                    button(p, "theme-dark", "Dark", !light).on_click(cx.listener(
-                        |ui, _, _, cx| {
-                            ui.settings.light = false;
-                            ui.save_settings(cx);
-                        },
-                    )),
-                )
-                .child(
-                    button(p, "theme-light", "Light", light).on_click(cx.listener(
-                        |ui, _, _, cx| {
-                            ui.settings.light = true;
-                            ui.save_settings(cx);
-                        },
-                    )),
-                ),
+                .child(button("theme-dark", "Dark", !light).on_click(cx.listener(
+                    |ui, _, _, cx| {
+                        ui.settings.light = false;
+                        ui.force_light = false;
+                        ui.save_settings(cx);
+                    },
+                )))
+                .child(button("theme-light", "Light", light).on_click(cx.listener(
+                    |ui, _, _, cx| {
+                        ui.settings.light = true;
+                        ui.force_light = false;
+                        ui.save_settings(cx);
+                    },
+                ))),
         );
 
         let font = section(p, "Font")

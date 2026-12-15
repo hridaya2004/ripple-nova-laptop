@@ -24,12 +24,12 @@ pub(super) fn set_mode_byte_with(
     // With the custom fan engine on, bit 6 is its manual bit (not a boost) and has to stay. The
     // config only *keeps* a bit that is already there: only the engine creates it, otherwise it
     // would never see its own mark and take the byte for a user's boost (fans stuck at 100 %).
-    let manual = custom_fan_on && cur & MANUAL_BIT != 0;
+    let manual = custom_fan_on && is_manual(cur);
     if is_boosted(cur) && !manual {
         std::fs::write(STASH_PATH, (nib << 4).to_string())?;
         return Ok(());
     }
-    let new = (cur & 0x0F) | (nib << 4) | if manual { MANUAL_BIT } else { 0 };
+    let new = (cur & !FAN_MODE_MASK) | (nib << 4) | if manual { MANUAL_BIT } else { 0 };
     if new != cur {
         ec.write_verified(addr::MAFAN_CONTROL_BYTE, new)?;
     }
@@ -42,7 +42,7 @@ pub(super) fn set_mode_byte_with(
 /// must not do.
 pub(super) fn boost_byte(cur: u8, on: bool, stash: &mut Option<u8>) -> u8 {
     let boost = FanControlByte::FanBoost.to_byte();
-    let boosted = cur & FAN_MODE_MASK == boost;
+    let boosted = is_boosted(cur);
     if on {
         if !boosted {
             *stash = Some(cur & FAN_MODE_MASK);
@@ -75,6 +75,11 @@ pub fn set_boost(ec: &mut dyn EcAccess, on: bool) -> HwResult<(u8, u8)> {
     Ok((cur, new))
 }
 
+/// Is the custom fan profile's own mark on this control byte?
+pub fn is_manual(byte: u8) -> bool {
+    byte & MANUAL_BIT != 0
+}
+
 pub fn is_boosted(byte: u8) -> bool {
     byte & FAN_MODE_MASK == FanControlByte::FanBoost.to_byte()
 }
@@ -83,7 +88,7 @@ pub fn is_boosted(byte: u8) -> bool {
 /// the custom profile, boost); `None` when it does not. hwmon's `pwm` is the EC's reported duty (EC 0x75B/0x75C),
 /// not those registers: in the window a stopped fan showed 100 % in custom mode. A duty that cannot be read is `None`.
 pub fn manual_duties(ec: &mut dyn EcAccess, byte: u8) -> Option<[Option<u8>; 2]> {
-    (byte & MANUAL_BIT != 0).then(|| [1, 2].map(|fan| ec.fan_duty(fan).ok().map(duty_from_ec)))
+    is_manual(byte).then(|| [1, 2].map(|fan| ec.fan_duty(fan).ok().map(duty_from_ec)))
 }
 
 /// Software fan policy with 8 °C hysteresis. Only turns off a boost it turned on.
@@ -343,7 +348,7 @@ impl FanEngine {
 }
 
 /// CPU and GPU temperature (°C) out of the hwmon readings, by label, else by position.
-pub(super) fn cpu_gpu_temps(s: &crate::linux::Sensors) -> (Option<f64>, Option<f64>) {
+pub fn cpu_gpu_temps(s: &crate::linux::Sensors) -> (Option<f64>, Option<f64>) {
     let by = |name: &str, pos: usize| {
         let hit = s
             .temps

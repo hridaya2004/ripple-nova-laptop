@@ -149,7 +149,6 @@ pub mod fan_table {
     pub const ROW_LEN: usize = 16;
 }
 
-/// Convert a percent duty (0–100) to the EC's 0–200 scale.
 /// Is `addr` inside a documented register range?
 ///
 /// Ranges: battery info/status/alerts/cycle (1026–1200), the EC control
@@ -159,6 +158,7 @@ pub fn is_known(addr: u16) -> bool {
     matches!(addr, 1026..=1200 | 1840..=2031 | 3840..=4095)
 }
 
+/// Convert a percent duty (0–100) to the EC's 0–200 scale.
 pub fn duty_to_ec(percent: u8) -> u8 {
     percent.min(100).saturating_mul(2)
 }

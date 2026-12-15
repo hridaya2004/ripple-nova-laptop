@@ -101,14 +101,35 @@ impl Config {
         }
     }
 
+    /// A profile's name as shown in messages: the stock modes in lowercase, one of yours by its own name.
+    pub fn profile_label(&self, p: Profile) -> String {
+        match p {
+            Profile::Custom(i) => self
+                .profiles
+                .get(i)
+                .map_or_else(|| "custom".to_string(), |c| c.name.clone()),
+            _ => p.name().to_lowercase(),
+        }
+    }
+
+    /// Remove one of your profiles and the fan curves saved under its name; `None` if `i` is out of range.
+    pub fn remove_profile(&mut self, i: usize) -> Option<CustomProfile> {
+        (i < self.profiles.len()).then(|| {
+            let gone = self.profiles.remove(i);
+            self.fan_sets.remove(&gone.name);
+            gone
+        })
+    }
+
     /// The key a profile's own settings are saved under: the stock mode's name, or the profile's name.
     pub fn profile_key(&self, p: Profile) -> String {
         match p {
             Profile::Stock(m) => m.as_str().to_string(),
+            // a stale index must not land on a real profile's settings (Gaming's, say)
             Profile::Custom(i) => self
                 .profiles
                 .get(i)
-                .map_or_else(|| "gaming".to_string(), |c| c.name.clone()),
+                .map_or_else(|| format!("missing profile {i}"), |c| c.name.clone()),
         }
     }
 
@@ -157,6 +178,17 @@ impl Config {
     /// user to fix: saving defaults over it would lose every profile and curve).
     pub fn update<R>(f: impl FnOnce(&mut Self) -> HwResult<R>) -> HwResult<R> {
         Self::update_at(Path::new(Self::PATH), f)
+    }
+
+    /// Change the saved GPU offsets under the config lock; refuses values outside the ranges.
+    pub fn update_gpu(f: impl FnOnce(&mut crate::gpu::GpuTune)) -> HwResult<crate::gpu::GpuTune> {
+        Self::update(|c| {
+            let mut t = c.gpu;
+            f(&mut t);
+            t.validate()?;
+            c.gpu = t;
+            Ok(t)
+        })
     }
 
     pub fn update_at<R>(path: &Path, f: impl FnOnce(&mut Self) -> HwResult<R>) -> HwResult<R> {

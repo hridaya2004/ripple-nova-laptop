@@ -53,46 +53,6 @@ impl std::str::FromStr for OperatingMode {
     }
 }
 
-/// Battery protection profile (OEM `Protection_Status`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProtectionStatus {
-    PerformanceMode = 0,
-    BalancedMode = 1,
-    HealthyMode = 2,
-}
-
-impl ProtectionStatus {
-    pub fn from_u8(v: u8) -> Option<Self> {
-        match v {
-            0 => Some(Self::PerformanceMode),
-            1 => Some(Self::BalancedMode),
-            2 => Some(Self::HealthyMode),
-            _ => None,
-        }
-    }
-
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            Self::PerformanceMode => "performance",
-            Self::BalancedMode => "balanced",
-            Self::HealthyMode => "healthy",
-        }
-    }
-}
-
-impl std::str::FromStr for ProtectionStatus {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.to_ascii_lowercase().as_str() {
-            "performance" | "0" => Ok(Self::PerformanceMode),
-            "balanced" | "1" => Ok(Self::BalancedMode),
-            "healthy" | "2" => Ok(Self::HealthyMode),
-            other => Err(format!("unknown profile '{other}'")),
-        }
-    }
-}
-
 /// Values written to `ADDR_MAFAN_CONTROL_BYTE` (OEM `MyFanCTLByteFlag`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FanControlByte {

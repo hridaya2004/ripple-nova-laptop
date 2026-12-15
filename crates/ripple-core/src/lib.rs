@@ -19,7 +19,7 @@ pub mod protocol;
 pub mod regs;
 pub mod rgb;
 
-pub use modes::{OperatingMode, ProtectionStatus};
+pub use modes::OperatingMode;
 
 /// Crate-level error type.
 #[derive(Debug, thiserror::Error)]
@@ -29,9 +29,6 @@ pub enum Error {
 
     #[error("json parse: {0}")]
     Json(#[from] serde_json::Error),
-
-    #[error("parse error: {0}")]
-    Parse(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

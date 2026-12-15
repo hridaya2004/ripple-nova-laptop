@@ -189,14 +189,14 @@ fn keyboard_colours_scale_to_the_ec_range() {
 #[test]
 fn only_one_process_can_follow_the_button() {
     let path = std::env::temp_dir().join(format!("ripple-follow-test-{}", std::process::id()));
-    let first = follow_lock_at(&path, false).expect("free lock");
+    let first = try_follow_lock_at(&path).expect("free lock");
     assert!(
-        follow_lock_at(&path, false).is_none(),
+        try_follow_lock_at(&path).is_none(),
         "second follower must be refused"
     );
     drop(first);
     assert!(
-        follow_lock_at(&path, false).is_some(),
+        try_follow_lock_at(&path).is_some(),
         "released lock can be taken again"
     );
     let _ = std::fs::remove_file(&path);
@@ -1055,4 +1055,28 @@ fn the_touchpad_switch_is_off_when_the_pad_is_silenced_as_well_as_when_it_is_pow
     assert_eq!(touchpad_state(Some(true), Some(false)), Some(false)); // silenced by the double tap
     assert_eq!(touchpad_state(Some(false), None), Some(false)); // powered down
     assert_eq!(touchpad_state(Some(false), Some(false)), Some(false));
+}
+
+#[test]
+fn removing_a_profile_takes_its_fan_curves_and_a_bad_index_nothing() {
+    let mut cfg: Config = serde_json::from_str(
+        r#"{"profiles":[{"name":"Mine","base":"turbo","preset":{"pl1":50,"pl2":50,"pl4":100,"ctgp":0}}]}"#,
+    )
+    .unwrap();
+    let mine = Profile::Custom(0);
+    let mut set = cfg.fan_set(mine);
+    set_curve_point(&mut set.cpu, 2, 60);
+    cfg.set_fan_set(mine, set);
+    assert_eq!(cfg.profile_label(mine), "Mine");
+    assert_eq!(
+        cfg.profile_label(Profile::Stock(OperatingMode::Gaming)),
+        "gaming"
+    );
+    assert_eq!(cfg.profile_label(Profile::Custom(7)), "custom");
+    assert!(cfg.remove_profile(1).is_none());
+    assert_eq!(
+        cfg.remove_profile(0).map(|c| c.name),
+        Some("Mine".to_string())
+    );
+    assert!(cfg.profiles.is_empty() && cfg.fan_sets.is_empty());
 }

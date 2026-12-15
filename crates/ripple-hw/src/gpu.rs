@@ -262,6 +262,11 @@ impl Gpu {
         Ok(true)
     }
 
+    /// Is the session still talking to the GPU? (A reloaded driver leaves the old one dead.)
+    pub fn alive(&self) -> bool {
+        self.offsets().is_ok()
+    }
+
     pub fn status(&self) -> GpuStatus {
         let w = |mw: u32| f64::from(mw) / 1000.0;
         let (mut lo, mut hi) = (0, 0);

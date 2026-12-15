@@ -76,7 +76,7 @@ impl Ui {
                 .child(div().child("GPU cTGP"));
             let mut list = div()
                 .absolute()
-                .top(px(36.))
+                .top(px(POPUP_TOP))
                 .left_0()
                 .w(px(W))
                 .flex()
@@ -270,15 +270,13 @@ impl Ui {
                             .flex()
                             .gap_2()
                             .child(
-                                button(p, "custom-reset", format!("Reset to {base}"), false)
+                                button("custom-reset", format!("Reset to {base}"), false)
                                     .on_click(cx.listener(move |ui, _, _, cx| {
                                         ui.act(cx, move |hw| hw.reset_custom(i))
                                     })),
                             )
                             .child(
-                                button(
-                                    p,
-                                    "custom-delete",
+                                button("custom-delete",
                                     if self.confirm_delete == Some(i) {
                                         "Click again to delete"
                                     } else {
@@ -302,9 +300,7 @@ impl Ui {
             running => section(p, "Your own profiles")
                 .child(
                     div().flex().gap_2().child(
-                        button(
-                            p,
-                            "custom-new",
+                        button("custom-new",
                             running.map_or("New profile".to_string(), |r| {
                                 format!("New profile from {}", s.label(r))
                             }),

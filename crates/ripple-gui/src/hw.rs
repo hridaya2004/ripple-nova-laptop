@@ -76,8 +76,6 @@ pub struct Snapshot {
     pub service: bool,
     /// Raw EC values, shown in debug builds only.
     pub debug: String,
-    /// Last action / hardware-button result for the status bar.
-    pub event: String,
 }
 
 impl Snapshot {
@@ -155,20 +153,8 @@ impl Default for Snapshot {
             button: false,
             service: false,
             debug: String::new(),
-            event: String::new(),
         }
     }
-}
-
-/// Change the saved GPU offsets under the config lock; refuses values outside the ranges.
-fn save_gpu(f: impl FnOnce(&mut GpuTune)) -> Result<GpuTune, String> {
-    Ok(Config::update(|c| {
-        let mut t = c.gpu;
-        f(&mut t);
-        t.validate()?;
-        c.gpu = t;
-        Ok(t)
-    })?)
 }
 
 pub struct Hw {
@@ -183,8 +169,6 @@ pub struct Hw {
     ours: bool,
     pub button: bool,
     pub service: bool,
-    /// Last hardware-button result, reported in the status bar.
-    pub event: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -219,7 +203,6 @@ impl Hw {
             ours: false,
             button: false,
             service: false,
-            event: String::new(),
         }
     }
 
@@ -245,17 +228,13 @@ impl Hw {
             auto_boost: cfg.auto_boost_above,
             button: self.button,
             service: self.service,
-            event: self.event.clone(),
             ..Default::default()
         };
         let (stock, customs) = (self.stock, cfg.profiles.clone());
         let mut manual = None; // what the fans are told to run at, while the EC follows the duty registers
         if let Some(ec) = self.ec.as_deref_mut() {
             s.profile = control::running(ec, &stock, &customs).ok().flatten();
-            s.pl = ec
-                .read(addr::PL1_SETTING)
-                .ok()
-                .zip(ec.read(addr::PL2_SETTING).ok());
+            s.pl = control::pl_setting(ec).ok();
             s.pl4 = ec.read(addr::PL4_SETTING).ok();
             let fan_byte = ec.read(addr::MAFAN_CONTROL_BYTE).ok();
             s.boosted = fan_byte.is_some_and(control::is_boosted) && !cfg.fan.enabled;
@@ -272,7 +251,8 @@ impl Hw {
                 fan_byte.map_or("n/a".into(), |b| format!("{b:#04x}")),
                 s.pl.map_or("n/a".into(), |p| p.0.to_string()),
                 s.pl.map_or("n/a".into(), |p| p.1.to_string()),
-                ec.read(1860).map_or("n/a".into(), |v| v.to_string()),
+                ec.read(addr::CONFIGURABLE_TGP_VALUE)
+                    .map_or("n/a".into(), |v| v.to_string()),
             );
         }
         // each profile has its own fan curves: those of the running one (Gaming's when it is not known)
@@ -341,39 +321,22 @@ impl Hw {
         snap
     }
 
-    fn preset(&self, p: Profile) -> Preset {
-        control::preset_for(&self.stock, &Config::load().profiles, p)
-    }
-
-    /// A profile's name as shown in messages.
-    fn label(&self, p: Profile) -> String {
-        match p {
-            Profile::Custom(i) => Config::load()
-                .profiles
-                .get(i)
-                .map_or_else(|| "custom".to_string(), |c| c.name.clone()),
-            _ => p.name().to_lowercase(),
-        }
-    }
-
     pub fn set_profile(&mut self, p: Profile) -> Result<String, String> {
-        let pr = self.preset(p);
+        let (stock, cfg) = (self.stock, Config::load());
         let sysfs = self.sysfs.take();
         let r = self.ec().and_then(|ec| {
-            let pl4 = control::apply(ec, sysfs.as_ref(), pr).map_err(|e| e.to_string())?;
-            control::set_mode_byte(ec, p).map_err(|e| e.to_string())?; // mode lights + fan profile
-            Ok(pl4)
+            control::switch_profile(ec, sysfs.as_ref(), &stock, &cfg.profiles, p)
+                .map_err(|e| e.to_string())
         });
         self.sysfs = sysfs;
-        let pl4 = match r? {
+        let (pr, refused) = r?;
+        let pl4 = match refused {
             None => format!("PL4 {} W", pr.pl4),
             Some(_) => "PL4 not applied".to_string(),
         };
-        // limits alone cannot tell a profile from the stock one it was copied from
-        control::remember_profile(&Config::load().profiles, p);
         Ok(format!(
             "{}: PL1 {} W / PL2 {} W / {pl4} / GPU cTGP +{} W",
-            self.label(p),
+            cfg.profile_label(p),
             pr.pl1,
             pr.pl2,
             pr.ctgp
@@ -457,12 +420,15 @@ impl Hw {
         ))
     }
 
-    fn is_running(&mut self, p: Profile) -> bool {
+    /// The profile the EC is running, `None` when unknown (or there is no EC).
+    fn running(&mut self) -> Option<Profile> {
         let (stock, customs) = (self.stock, Config::load().profiles);
-        self.ec()
-            .ok()
-            .and_then(|ec| control::running(ec, &stock, &customs).ok().flatten())
-            == Some(p)
+        let ec = self.ec().ok()?;
+        control::running(ec, &stock, &customs).ok().flatten()
+    }
+
+    fn is_running(&mut self, p: Profile) -> bool {
+        self.running() == Some(p)
     }
 
     /// Make "Profile N" as a copy of what is running now (the stock mode it started from is its base)
@@ -470,11 +436,7 @@ impl Hw {
     pub fn new_profile(&mut self) -> Result<String, String> {
         let (stock, customs) = (self.stock, Config::load().profiles);
         let gaming = (OperatingMode::Gaming, stock[OperatingMode::Gaming as usize]);
-        let running = self
-            .ec()
-            .ok()
-            .and_then(|ec| control::running(ec, &stock, &customs).ok().flatten());
-        let (base, preset) = match running {
+        let (base, preset) = match self.running() {
             Some(Profile::Stock(m)) => (m, stock[m as usize]),
             Some(Profile::Custom(i)) => customs.get(i).map_or(gaming, |c| (c.base, c.preset)),
             None => gaming,
@@ -491,12 +453,8 @@ impl Hw {
     pub fn delete_profile(&mut self, idx: usize) -> Result<String, String> {
         let was_running = self.is_running(Profile::Custom(idx));
         let gone = Config::update(|c| {
-            if idx >= c.profiles.len() {
-                return Err("that profile is gone".to_string().into());
-            }
-            let gone = c.profiles.remove(idx);
-            c.fan_sets.remove(&gone.name);
-            Ok(gone)
+            c.remove_profile(idx)
+                .ok_or_else(|| "that profile is gone".to_string().into())
         })?;
         if was_running {
             self.set_profile(Profile::Stock(gone.base))?;
@@ -517,12 +475,10 @@ impl Hw {
             // the daemon's engine hands the fans back within one tick; let it, or it could undo
             // (or clear) what is set next
             for _ in 0..15 {
-                if ec
-                    .read(addr::MAFAN_CONTROL_BYTE)
-                    .map_err(|e| e.to_string())?
-                    & 0x40
-                    == 0
-                {
+                if !control::is_manual(
+                    ec.read(addr::MAFAN_CONTROL_BYTE)
+                        .map_err(|e| e.to_string())?,
+                ) {
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(200));
@@ -560,7 +516,7 @@ impl Hw {
         Ok(format!(
             "{} fan ({}): {duty} % at {} °C",
             if fan == 0 { "CPU" } else { "GPU" },
-            self.label(profile),
+            Config::load().profile_label(profile),
             control::FAN_ANCHORS[idx]
         ))
     }
@@ -574,7 +530,7 @@ impl Hw {
         })?;
         Ok(format!(
             "fan curves ({}): default preset",
-            self.label(profile)
+            Config::load().profile_label(profile)
         ))
     }
 
@@ -617,13 +573,7 @@ impl Hw {
     /// Backlight off; the level it had is kept to come back to.
     pub fn set_keyboard_off(&mut self) -> Result<String, String> {
         let ec = self.ec()?;
-        let level = control::keyboard_off(ec).map_err(|e| e.to_string())?;
-        if level > 0 {
-            Config::update(|c| {
-                c.keyboard_level = Some(level);
-                Ok(())
-            })?;
-        }
+        control::keyboard_off_remembered(ec).map_err(|e| e.to_string())?;
         Ok("keyboard: off".into())
     }
 
@@ -632,11 +582,7 @@ impl Hw {
         let was = Config::load().keyboard_level;
         let ec = self.ec()?;
         control::keyboard_on(ec, was).map_err(|e| e.to_string())?; // picking a colour lights it again
-        control::set_keyboard_hsv(ec, hsv).map_err(|e| e.to_string())?;
-        Config::update(|c| {
-            c.keyboard = Some(hsv);
-            Ok(())
-        })?;
+        control::set_keyboard_remembered(ec, hsv).map_err(|e| e.to_string())?;
         let l = hsv.to_levels();
         Ok(format!(
             "keyboard: hue {} sat {} % brightness {} % (levels {},{},{})",
@@ -651,7 +597,7 @@ impl Hw {
         mem: Option<i32>,
     ) -> Result<String, String> {
         let g = self.gpu.as_ref().ok_or("the NVIDIA driver is not loaded")?;
-        let t = save_gpu(|t| {
+        let t = Config::update_gpu(|t| {
             t.core_mhz = core.unwrap_or(t.core_mhz);
             t.mem_mhz = mem.unwrap_or(t.mem_mhz);
         })?;
@@ -673,7 +619,7 @@ impl Hw {
     /// Apply the saved GPU offsets, or give the GPU its own clocks back.
     pub fn set_gpu_enabled(&mut self, on: bool) -> Result<String, String> {
         let g = self.gpu.as_ref().ok_or("the NVIDIA driver is not loaded")?;
-        let t = save_gpu(|t| t.enabled = on)?;
+        let t = Config::update_gpu(|t| t.enabled = on)?;
         g.apply(&t).map_err(|e| e.to_string())?;
         Ok(if on {
             "GPU offsets applied".into()

@@ -15,5 +15,7 @@ ripple-core = { path = "../ripple-core" }
 ripple-hw = { path = "../ripple-hw" }
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["wayland", "x11"] }
+gpui-component = "1.0.0"
+gpui-kit-assets = "1.0.0"
 serde = { workspace = true }
 serde_json = { workspace = true }

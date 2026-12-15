@@ -105,6 +105,38 @@ fn family_names(lines: &[String]) -> Vec<String> {
     v
 }
 
+/// The installed families that match what was typed, best first (an exact match, then those that start
+/// with it, then those that contain it; case ignored), at most `limit`, plus how many match in all.
+/// Nothing typed matches nothing: the caller shows its own default row.
+pub(crate) fn suggest<'a>(fonts: &'a [String], typed: &str, limit: usize) -> (Vec<&'a str>, usize) {
+    let q = typed.trim().to_lowercase();
+    if q.is_empty() {
+        return (Vec::new(), 0);
+    }
+    let rank = |name: &str| {
+        let n = name.to_lowercase();
+        if n == q {
+            Some(0)
+        } else if n.starts_with(&q) {
+            Some(1)
+        } else if n.contains(&q) {
+            Some(2)
+        } else {
+            None
+        }
+    };
+    let mut hits: Vec<(u8, &str)> = fonts
+        .iter()
+        .filter_map(|f| rank(f).map(|r| (r, f.as_str())))
+        .collect();
+    hits.sort_by_key(|(r, _)| *r); // stable: the list's own order within a rank
+    let total = hits.len();
+    (
+        hits.into_iter().take(limit).map(|(_, f)| f).collect(),
+        total,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,5 +203,42 @@ mod tests {
                 .unwrap()
                 .start_minimized
         );
+    }
+
+    #[test]
+    fn suggestions_rank_exact_then_prefix_then_contains() {
+        let fonts: Vec<String> = [
+            "DejaVu Sans",
+            "DejaVu Sans Mono",
+            "Noto Sans Mono",
+            "Mono",
+            "Monospace",
+            "JetBrainsMono NF",
+        ]
+        .map(String::from)
+        .to_vec();
+        let (hits, total) = suggest(&fonts, "mono", 10);
+        assert_eq!(
+            hits,
+            [
+                "Mono",
+                "Monospace",
+                "DejaVu Sans Mono",
+                "Noto Sans Mono",
+                "JetBrainsMono NF"
+            ]
+        );
+        assert_eq!(total, 5);
+        // the cap limits the list but not the count
+        let (hits, total) = suggest(&fonts, "  SANS ", 2);
+        assert_eq!((hits.len(), total), (2, 3));
+        assert_eq!(
+            hits,
+            ["DejaVu Sans", "DejaVu Sans Mono"],
+            "the list's own order within a rank"
+        );
+        // nothing typed, nothing suggested
+        assert_eq!(suggest(&fonts, "", 5), (Vec::new(), 0));
+        assert_eq!(suggest(&fonts, "zzz", 5), (Vec::new(), 0));
     }
 }

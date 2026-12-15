@@ -145,7 +145,7 @@ impl Ui {
             ))
             .child(mem)
             .child(div().flex().child(
-                button(p, "gpu-reset", "Reset to 0", false).on_click(cx.listener(
+                button("gpu-reset", "Reset to 0", false).on_click(cx.listener(
                     |ui, _, _, cx| ui.act(cx, |hw| hw.set_gpu_offsets(Some(0), Some(0))),
                 )),
             ))

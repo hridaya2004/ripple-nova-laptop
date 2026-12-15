@@ -197,6 +197,11 @@ pub fn next_profile_name(profiles: &[CustomProfile]) -> String {
         .unwrap_or_default()
 }
 
+/// The PL1 and PL2 registers: the limits the EC is running now.
+pub fn pl_setting(ec: &mut dyn EcAccess) -> HwResult<(u8, u8)> {
+    Ok((ec.read(addr::PL1_SETTING)?, ec.read(addr::PL2_SETTING)?))
+}
+
 /// Apply a preset: PL1/PL2/PL4 via EC (read back to verify), cTGP via the kernel attr. PL4 is best
 /// effort: `Ok(Some(why))` means the EC refused it and everything else was applied.
 pub fn apply(
@@ -250,6 +255,23 @@ pub fn apply(
 /// limits are unset anyway and the lights decide.
 const HINT_PATH: &str = "/run/ripple-nova-profile-hint";
 
+/// Make `p` the running profile, in this order: its limits, the mode lights and the EC's fan profile, then the
+/// note of which of two profiles with the same limits it is. Returns what was applied and, if the EC refused
+/// PL4, why (see `apply`).
+pub fn switch_profile(
+    ec: &mut dyn EcAccess,
+    sysfs: Option<&SysfsEc>,
+    stock: &[Preset; 3],
+    customs: &[CustomProfile],
+    p: Profile,
+) -> HwResult<(Preset, Option<String>)> {
+    let preset = preset_for(stock, customs, p);
+    let pl4_refused = apply(ec, sysfs, preset)?;
+    set_mode_byte(ec, p)?;
+    remember_profile(customs, p);
+    Ok((preset, pl4_refused))
+}
+
 /// Note what was just applied: a custom profile's name, or nothing for a stock one.
 pub fn remember_profile(customs: &[CustomProfile], p: Profile) {
     match p {
@@ -288,7 +310,7 @@ pub fn current(
     customs: &[CustomProfile],
     applied_last: Option<usize>,
 ) -> HwResult<Option<Profile>> {
-    let now = (ec.read(addr::PL1_SETTING)?, ec.read(addr::PL2_SETTING)?);
+    let now = pl_setting(ec)?;
     let last = applied_last.filter(|i| {
         customs
             .get(*i)
@@ -353,7 +375,7 @@ pub fn adopt(
     let Some(p) = running(ec, stock, customs)? else {
         return Ok(None);
     };
-    if (ec.read(addr::PL1_SETTING)?, ec.read(addr::PL2_SETTING)?) == (0, 0) {
+    if pl_setting(ec)? == (0, 0) {
         if let Some(why) = apply(ec, sysfs, preset_for(stock, customs, p))? {
             eprintln!("PL4 not applied: {why}");
         }

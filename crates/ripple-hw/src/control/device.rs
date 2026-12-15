@@ -77,7 +77,7 @@ pub fn restore_powershare() {
 /// What the touchpad switch shows: on only when the pad is powered (driver bound) and reporting. The corner
 /// double tap silences a powered pad (no pointer, LED lit), which is "off" for the user too. `None`: no touchpad.
 /// An unreadable surface switch (not root) counts as reporting.
-pub(super) fn touchpad_state(powered: Option<bool>, surface: Option<bool>) -> Option<bool> {
+pub fn touchpad_state(powered: Option<bool>, surface: Option<bool>) -> Option<bool> {
     powered.map(|p| p && surface != Some(false))
 }
 

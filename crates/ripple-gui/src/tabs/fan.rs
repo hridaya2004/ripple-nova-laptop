@@ -83,7 +83,7 @@ impl Ui {
         };
         let mode_button =
             |cx: &mut Context<Self>, id: &'static str, label: &'static str, m: FanMode| {
-                button(p, id, label, current == m).on_click(
+                button(id, label, current == m).on_click(
                     cx.listener(move |ui, _, _, cx| ui.act(cx, move |hw| hw.set_fan_mode(m))),
                 )
             };
@@ -196,7 +196,6 @@ impl Ui {
             profile = profile.child(
                 div().flex().gap_2().child(
                     button(
-                        p,
                         "fan-default",
                         format!("Default preset ({})", s.mode_name(running)),
                         false,
@@ -254,8 +253,8 @@ impl Ui {
         let p = self.p();
         let ids = FAN_IDS[fan];
         let bounds = self.sliders.borrow().get(ids[0]).and_then(|r| r.bounds);
-        for (i, d) in duty.into_iter().enumerate().filter(|_| edit.is_some()) {
-            let profile = edit.unwrap_or(Profile::Stock(OperatingMode::Gaming));
+        for (i, d) in duty.into_iter().enumerate() {
+            let Some(profile) = edit else { break };
             self.sliders.borrow_mut().insert(
                 ids[i],
                 SliderReg {

@@ -2,8 +2,8 @@
 //!
 //! * [`AcpiCallEc`] — ACPI `ECRR`/`ECRW` via `/proc/acpi/call`.
 //! * [`WmiEc`] — WMI `WMBC 0 4 <val>` (`GetSetULong` encoding).
-//! * [`SysfsEc`] — kernel `uniwill-laptop` sysfs (Linux ≥ 6.19), read-only
-//!   fan/temp/charge-limit where available.
+//! * [`SysfsEc`] — kernel `uniwill-laptop` sysfs (Linux ≥ 6.19): sensors, lightbar, charge
+//!   types and platform attributes where available.
 //!
 //! ACPI namespace paths are **discovered at runtime** (sysfs
 //! `/sys/bus/acpi/devices/<HID>:*/path` + a harmless test read): the INOU0000
@@ -16,7 +16,7 @@ use ripple_core::protocol;
 
 /// Read-only probe register: `ADDR_PROJECT_ID_BYTE`.
 /// Existence + parseability of a read is all discovery needs.
-const PROBE_ADDR: u64 = 1856;
+const PROBE_ADDR: u64 = ripple_core::regs::addr::PROJECT_ID as u64;
 
 // ---------------------------------------------------------------- open/detect
 
@@ -77,21 +77,49 @@ fn acpi_call_raw(method: &str, args: &[u64]) -> HwResult<u64> {
     acpi_call_payload(method, &payload)
 }
 
-/// `GetSetULong` through `WMBC`: instance 0, method 4, an 8-byte *buffer* argument (`b<hex>` for
-/// acpi_call; an integer works for reads here but a buffer is what the driver itself sends)
-/// `addr:u16 data:u16 op:u16 0:u16`, op 0x0100 = read, 0 = write. Result byte 0 is the register value.
-fn wmbc_call(wmbc: &str, addr: u16, data: u8, read: bool) -> HwResult<u8> {
-    let op: u16 = if read { 0x0100 } else { 0 };
-    let mut buf = [0u8; 8];
-    buf[0..2].copy_from_slice(&addr.to_le_bytes());
-    buf[2..4].copy_from_slice(&u16::from(data).to_le_bytes());
-    buf[4..6].copy_from_slice(&op.to_le_bytes());
-    let hex: String = buf.iter().map(|b| format!("{b:02x}")).collect();
-    let v = acpi_call_payload(wmbc, &format!("{wmbc} 0x0 0x4 b{hex}"))?;
+/// The ACPI path of the `WMBC` method that answers a read of the probe register: it sits on one of
+/// the PNP0C14 WMI devices (WFDE/WFTE/AMW0 on this DSDT).
+fn discover_wmbc() -> HwResult<String> {
+    let mut candidates: Vec<String> = Vec::new();
+    for p in acpi_sysfs_paths("PNP0C14") {
+        push_unique(&mut candidates, p);
+    }
+    for p in [r"\_SB.AMW0", r"\_SB_.AMW0"] {
+        push_unique(&mut candidates, p.into());
+    }
+    let dev = discover_method(
+        &candidates,
+        "WMBC",
+        &[0, 4, protocol::encode_read(PROBE_ADDR as u16)],
+    )?;
+    Ok(format!("{dev}.WMBC"))
+}
+
+/// `GetSetULong` through `WMBC`: instance 0, method 4, the request as an 8-byte *buffer* argument
+/// (`b<hex>` for acpi_call; an integer works for reads here but a buffer is what the driver itself
+/// sends). Result byte 0 is the register value. `addr` is only for the error.
+fn wmbc_call(wmbc: &str, addr: u16, request: u64) -> HwResult<u8> {
+    let v = acpi_call_payload(wmbc, &format!("{wmbc} 0x0 0x4 {}", buffer_arg(request)))?;
     if (v as u32) == protocol::EC_FAIL {
         return Err(HwError::EcFail { addr });
     }
     Ok(v as u8)
+}
+
+/// Does a `WMBC` read of the probe register come back as the request itself (address kept, opcode
+/// and data cleared)? Then it is not the EC's `GetSetULong`.
+fn is_probe_echo(v: u64) -> bool {
+    v & 0xFFFF == PROBE_ADDR && (v >> 16) & 0xFFFF == 0 && (v >> 32) & 0xFFFF == 0
+}
+
+/// A request as acpi_call's buffer argument: its 8 bytes, little-endian, in hex.
+fn buffer_arg(request: u64) -> String {
+    let hex: String = request
+        .to_le_bytes()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("b{hex}")
 }
 
 /// The fan duty registers behind `WMBC` (fan 1 = CPU, fan 2 = GPU), measured on this machine.
@@ -299,8 +327,6 @@ fn acpi_available() -> HwResult<()> {
 pub struct AcpiCallEc {
     /// ACPI device path holding `ECRR`/`ECRW`, e.g. `\_SB.INOU`.
     device: String,
-    /// Pacing (6 ms per OEM).
-    pace: bool,
     /// `WMBC` path, found on first use (only the fan duty registers need it).
     wmbc: Option<String>,
 }
@@ -330,11 +356,7 @@ impl AcpiCallEc {
         }
 
         let device = discover_method(&candidates, "ECRR", &[PROBE_ADDR])?;
-        Ok(Self {
-            device,
-            pace: true,
-            wmbc: None,
-        })
+        Ok(Self { device, wmbc: None })
     }
 
     /// Discovered device path (shown by `rcc doctor`).
@@ -346,19 +368,7 @@ impl AcpiCallEc {
         if let Some(p) = &self.wmbc {
             return Ok(p.clone());
         }
-        let mut candidates: Vec<String> = Vec::new();
-        for p in acpi_sysfs_paths("PNP0C14") {
-            push_unique(&mut candidates, p);
-        }
-        for p in [r"\_SB.AMW0", r"\_SB_.AMW0"] {
-            push_unique(&mut candidates, p.into());
-        }
-        let dev = discover_method(
-            &candidates,
-            "WMBC",
-            &[0, 4, protocol::encode_read(PROBE_ADDR as u16)],
-        )?;
-        let path = format!("{dev}.WMBC");
+        let path = discover_wmbc()?;
         self.wmbc = Some(path.clone());
         Ok(path)
     }
@@ -377,9 +387,7 @@ impl EcAccess for AcpiCallEc {
                 Err(HwError::EcFail { .. }) => return Err(HwError::EcFail { addr }),
                 Err(e) => return Err(e),
             };
-            if self.pace {
-                std::thread::sleep(crate::EC_PACE);
-            }
+            std::thread::sleep(crate::EC_PACE);
             if (v as u32) == protocol::EC_FAIL {
                 return Err(HwError::EcFail { addr });
             }
@@ -396,16 +404,14 @@ impl EcAccess for AcpiCallEc {
                 Err(HwError::EcFail { .. }) => return Err(HwError::EcFail { addr }),
                 Err(e) => return Err(e),
             }
-            if self.pace {
-                std::thread::sleep(crate::EC_PACE);
-            }
+            std::thread::sleep(crate::EC_PACE);
             Ok(())
         })
     }
 
     fn fan_duty(&mut self, fan: u8) -> HwResult<u8> {
         let (addr, wmbc) = (fan_duty_addr(fan)?, self.wmbc_path()?);
-        let v = crate::with_retries(|| wmbc_call(&wmbc, addr, 0, true))?;
+        let v = crate::with_retries(|| wmbc_call(&wmbc, addr, protocol::encode_read(addr)))?;
         std::thread::sleep(crate::EC_PACE);
         Ok(v)
     }
@@ -415,7 +421,7 @@ impl EcAccess for AcpiCallEc {
             return Err(HwError::Other(format!("fan duty is 0..=200 (got {duty})")));
         }
         let (addr, wmbc) = (fan_duty_addr(fan)?, self.wmbc_path()?);
-        crate::with_retries(|| wmbc_call(&wmbc, addr, duty, false))?;
+        crate::with_retries(|| wmbc_call(&wmbc, addr, protocol::encode_write(addr, duty)))?;
         std::thread::sleep(crate::EC_PACE);
         Ok(())
     }
@@ -428,34 +434,20 @@ impl EcAccess for AcpiCallEc {
 /// one of the PNP0C14 WMI devices).
 pub struct WmiEc {
     wmbc: String,
-    pace: bool,
 }
 
 impl WmiEc {
     pub fn probe() -> HwResult<Self> {
         acpi_available()?;
 
-        let mut candidates: Vec<String> = Vec::new();
-        // All PNP0C14 WMI devices (WFDE/WFTE/AMW0 on this DSDT).
-        for p in acpi_sysfs_paths("PNP0C14") {
-            push_unique(&mut candidates, p);
-        }
-        for p in [r"\_SB.AMW0", r"\_SB_.AMW0"] {
-            push_unique(&mut candidates, p.into());
-        }
-
+        let wmbc = discover_wmbc()?;
         let probe_args = [0, 4, protocol::encode_read(PROBE_ADDR as u16)];
-        let wmbc = discover_method(&candidates, "WMBC", &probe_args)?;
-        let wmbc = format!("{wmbc}.WMBC");
 
         // Validate: a real GetSetULong read returns the byte value, but some
         // DSDTs expose an unrelated WMBC that merely echoes the argument
         // (observed on this machine: {addr_lo, addr_hi, 0…} instead of the
         // register value — the opcode field cleared, everything else copied).
-        let echo = acpi_call_raw(&wmbc, &probe_args).map(|v| {
-            v & 0xFFFF == PROBE_ADDR && (v >> 16) & 0xFFFF == 0 && (v >> 32) & 0xFFFF == 0
-        });
-        if echo.unwrap_or(false) {
+        if acpi_call_raw(&wmbc, &probe_args).is_ok_and(is_probe_echo) {
             return Err(HwError::Unavailable(format!(
                 "{wmbc} echoes its argument instead of reading the EC — \
                  not the GetSetULong method on this firmware (use the \
@@ -463,7 +455,7 @@ impl WmiEc {
             )));
         }
 
-        Ok(Self { wmbc, pace: true })
+        Ok(Self { wmbc })
     }
 
     /// Discovered `WMBC` path (shown by `rcc doctor`).
@@ -489,9 +481,7 @@ impl EcAccess for WmiEc {
                 Err(HwError::EcFail { .. }) => return Err(HwError::EcFail { addr }),
                 Err(e) => return Err(e),
             };
-            if self.pace {
-                std::thread::sleep(crate::EC_PACE);
-            }
+            std::thread::sleep(crate::EC_PACE);
             protocol::decode_read(v as u32).ok_or(HwError::EcFail { addr })
         })
     }
@@ -503,9 +493,7 @@ impl EcAccess for WmiEc {
                 Err(HwError::EcFail { .. }) => return Err(HwError::EcFail { addr }),
                 Err(e) => return Err(e),
             };
-            if self.pace {
-                std::thread::sleep(crate::EC_PACE);
-            }
+            std::thread::sleep(crate::EC_PACE);
             // Writes return the echoed/op result; 0xFEFEFEFE signals EC failure.
             if (v as u32) == protocol::EC_FAIL {
                 return Err(HwError::EcFail { addr });
@@ -991,27 +979,22 @@ impl SysfsEc {
     }
 }
 
-impl EcAccess for SysfsEc {
-    fn name(&self) -> &str {
-        "sysfs(uniwill)"
-    }
-
-    fn read(&mut self, _addr: u16) -> HwResult<u8> {
-        Err(HwError::Unavailable(
-            "sysfs backend is read-only for sensors; use acpi_call/wmi for EC r/w".into(),
-        ))
-    }
-
-    fn write(&mut self, _addr: u16, _value: u8) -> HwResult<()> {
-        Err(HwError::Unavailable(
-            "sysfs backend is read-only for sensors; use acpi_call/wmi for EC r/w".into(),
-        ))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wmbc_requests_are_the_documented_eight_bytes() {
+        // addr:u16 data:u16 op:u16 0:u16, little-endian; op 0x0100 reads, 0 writes
+        assert_eq!(
+            buffer_arg(protocol::encode_read(0x1804)),
+            "b0418000000010000"
+        );
+        assert_eq!(
+            buffer_arg(protocol::encode_write(0x1804, 100)),
+            "b0418640000000000"
+        );
+    }
 
     #[test]
     fn charge_types_name_the_selected_one_and_the_table_names_all_three() {
@@ -1152,11 +1135,9 @@ mod tests {
     #[test]
     fn wmbc_echo_detection() {
         // The observed echo keeps addr in bits0..15 and clears the opcode.
-        let echo: u64 = 0x0740; // addr echoed, data+opcode zero
-        assert!(echo & 0xFFFF == 1856 && (echo >> 16) & 0xFFFF == 0);
-        // A genuine read result (byte value in the low 8 bits) cannot match:
-        let real: u64 = 0x10;
-        assert!(!(real & 0xFFFF == 1856));
+        assert!(is_probe_echo(0x0740)); // addr echoed, data+opcode zero
+                                        // A genuine read result (byte value in the low 8 bits) cannot match:
+        assert!(!is_probe_echo(0x10));
     }
 
     #[test]

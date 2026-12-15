@@ -1,4 +1,7 @@
-//! Colours and the type scale.
+//! Colours and the type scale, and their hand-over to GPUI Kit's theme.
+
+use gpui::{rgb, Hsla, SharedString};
+use gpui_component::{Theme, ThemeMode};
 
 /// The type scale: body text, secondary notes, captions (axis ticks, column headers). Nothing is bold;
 /// the hierarchy is size, colour and case.
@@ -64,5 +67,53 @@ impl Palette {
             yellow: 0x946a00,
             err_bg: 0xf6dcd8,
         }
+    }
+}
+
+impl Palette {
+    /// Make the GPUI Kit components (buttons, switches, inputs, lists) draw with this palette and font.
+    /// The palette stays the one source of colour: the components only ever see it through here.
+    pub(crate) fn install(self, light: bool, font: SharedString, cx: &mut gpui::App) {
+        let c = |v: u32| -> Hsla { rgb(v).into() };
+        let mode = if light {
+            ThemeMode::Light
+        } else {
+            ThemeMode::Dark
+        };
+        // `change` loads the mode's stock colours, which `update` would otherwise overwrite: two steps
+        Theme::change(mode, None, cx);
+        Theme::update(cx, |t| {
+            t.font_family = font;
+            t.font_size = gpui::px(TEXT_BODY);
+            t.radius = gpui::px(6.);
+            t.shadow = false;
+            let k = &mut t.colors;
+            (k.background, k.foreground, k.border, k.input) =
+                (c(self.bg), c(self.fg), c(self.border), c(self.border));
+            (k.muted, k.muted_foreground) = (c(self.panel), c(self.muted));
+            (k.popover, k.popover_foreground) = (c(self.popup), c(self.fg));
+            (k.accent, k.accent_foreground) = (c(self.accent_bg), c(self.accent));
+            (k.primary, k.primary_foreground, k.ring, k.caret) =
+                (c(self.accent), c(self.bg), c(self.accent), c(self.accent));
+            (k.primary_hover, k.primary_active) = (c(self.accent), c(self.accent));
+            (
+                k.secondary,
+                k.secondary_hover,
+                k.secondary_active,
+                k.secondary_foreground,
+            ) = (c(self.panel), c(self.hover), c(self.hover), c(self.fg));
+            (
+                k.button,
+                k.button_hover,
+                k.button_active,
+                k.button_foreground,
+            ) = (c(self.panel), c(self.hover), c(self.accent_bg), c(self.fg)); // active = the chosen one
+            (k.list, k.list_hover, k.list_active) = (c(self.popup), c(self.hover), c(self.hover));
+            (k.selection, k.switch, k.switch_thumb) =
+                (c(self.accent_bg), c(self.border), c(self.muted));
+            (k.danger, k.danger_foreground) = (c(self.red), c(self.bg));
+            (k.success, k.warning) = (c(self.green), c(self.yellow));
+            (k.scrollbar_thumb, k.scrollbar_thumb_hover) = (c(self.border), c(self.muted));
+        });
     }
 }

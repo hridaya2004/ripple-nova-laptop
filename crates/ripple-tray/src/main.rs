@@ -26,8 +26,7 @@ const PROFILES: [(&str, &str); 3] = [
     ("turbo", "Turbo"),
 ];
 
-/// Written by the daemon once a second (`ripple_hw::control::PROFILE_FILE`): the profile it sees, lowercase.
-const PROFILE_FILE: &str = "/run/ripple-nova-profile";
+use ripple_hw::control::PROFILE_FILE;
 
 struct RippleTray {
     /// What the daemon last published (`custom` and `unknown` are possible); `None` = no fresh file, so no daemon.

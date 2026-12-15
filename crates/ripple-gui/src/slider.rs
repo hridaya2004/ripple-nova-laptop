@@ -65,12 +65,8 @@ pub(crate) const FAN_IDS: [[&str; 5]; 2] = [
 ];
 
 impl Ui {
-    /// `(position, hardware value, job builder)` for a pointer at `(x, y)` over slider `id`.
-    pub(crate) fn step_for(
-        &self,
-        id: &'static str,
-        (x, y): (f32, f32),
-    ) -> Option<(usize, usize, Pick)> {
+    /// `(position, hardware value)` for a pointer at `(x, y)` over slider `id`.
+    pub(crate) fn step_for(&self, id: &'static str, (x, y): (f32, f32)) -> Option<(usize, usize)> {
         let reg = self.sliders.borrow();
         let r = reg.get(id)?;
         let b = r.bounds?;
@@ -79,7 +75,7 @@ impl Ui {
         } else {
             step_at(x, f32::from(b.origin.x), f32::from(b.size.width), r.n)
         };
-        Some((step.max(r.lo), r.value, r.pick.clone()))
+        Some((step.max(r.lo), r.value))
     }
 
     pub(crate) fn slider_press(
@@ -88,7 +84,7 @@ impl Ui {
         at: (f32, f32),
         cx: &mut Context<Self>,
     ) {
-        if let Some((i, value, _)) = self.step_for(id, at) {
+        if let Some((i, value)) = self.step_for(id, at) {
             let generation = self.slider.press(id, value, i);
             self.slider_timer(generation, cx);
             cx.notify();
@@ -109,7 +105,7 @@ impl Ui {
         let Some((id, last)) = self.slider.thumb.filter(|_| self.slider.down) else {
             return;
         };
-        if let Some((i, _, _)) = self.step_for(id, at) {
+        if let Some((i, _)) = self.step_for(id, at) {
             if i != last {
                 let generation = self.slider.moved(id, i);
                 self.slider_timer(generation, cx);
@@ -144,7 +140,7 @@ impl Ui {
     pub(crate) fn slider_send(&mut self, id: &'static str, i: usize, cx: &mut Context<Self>) {
         let pick = self.sliders.borrow().get(id).map(|r| r.pick.clone());
         if let Some(pick) = pick {
-            self.run(cx, pick(i), true);
+            self.act_slider(cx, pick(i));
         }
     }
 

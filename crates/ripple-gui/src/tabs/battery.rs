@@ -25,7 +25,7 @@ impl Ui {
             .filter_map(|a| CHARGE_PROFILES.iter().find(|c| c.kernel == a))
         {
             let kernel = c.kernel;
-            buttons = buttons.child(button(p, kernel, c.label, b.selected == kernel).on_click(
+            buttons = buttons.child(button(kernel, c.label, b.selected == kernel).on_click(
                 cx.listener(move |ui, _, _, cx| ui.act(cx, move |hw| hw.set_charge_type(kernel))),
             ));
             words = words.child(note(p, format!("{} (OEM: {}): {}", c.label, c.oem, c.info)));

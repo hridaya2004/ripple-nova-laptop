@@ -14,10 +14,7 @@ pub fn observed(
 ) -> crate::notify::Observed {
     crate::notify::Observed {
         profile: running(ec, stock, &cfg.profiles).ok().flatten(),
-        pl: ec
-            .read(addr::PL1_SETTING)
-            .ok()
-            .zip(ec.read(addr::PL2_SETTING).ok()),
+        pl: pl_setting(ec).ok(),
         boosted: !cfg.fan.enabled && boost_is_on(ec),
         toggles: sysfs
             .map(|u| platform_toggles(u, has_lightbar(ec)))
@@ -109,23 +106,31 @@ pub fn fan_loop(stop: &std::sync::atomic::AtomicBool) {
 /// tries, and stays out of the way when the daemon already holds it.
 const FOLLOW_LOCK: &str = "/run/ripple-nova-button.lock";
 
-pub fn follow_lock(blocking: bool) -> Option<std::fs::File> {
-    follow_lock_at(std::path::Path::new(FOLLOW_LOCK), blocking)
+/// The lock if nobody else follows the button (the GUI's way: stay out of the daemon's way).
+pub fn try_follow_lock() -> Option<std::fs::File> {
+    try_follow_lock_at(std::path::Path::new(FOLLOW_LOCK))
 }
 
-pub(super) fn follow_lock_at(path: &std::path::Path, blocking: bool) -> Option<std::fs::File> {
-    let f = std::fs::OpenOptions::new()
+/// The lock once the current follower is gone (the daemon's way).
+pub fn wait_follow_lock() -> Option<std::fs::File> {
+    let f = open_lock_file(std::path::Path::new(FOLLOW_LOCK))?;
+    f.lock().ok()?;
+    Some(f)
+}
+
+pub(super) fn try_follow_lock_at(path: &std::path::Path) -> Option<std::fs::File> {
+    let f = open_lock_file(path)?;
+    f.try_lock().ok()?;
+    Some(f)
+}
+
+fn open_lock_file(path: &std::path::Path) -> Option<std::fs::File> {
+    std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(path)
-        .ok()?;
-    if blocking {
-        f.lock().ok()?;
-    } else {
-        f.try_lock().ok()?;
-    }
-    Some(f)
+        .ok()
 }
 
 /// Open the input device called `name` (root only).
@@ -240,9 +245,18 @@ pub fn gpu_loop(stop: &std::sync::atomic::AtomicBool) {
             if let Some(g) = gpu.as_ref().filter(|_| tune.enabled || applied) {
                 match g.apply(&tune) {
                     Ok(_) => applied = tune.enabled,
-                    Err(e) => complain(e.to_string()),
+                    Err(e) => {
+                        complain(e.to_string());
+                        // a rejected value keeps the session; only a dead one (driver reloaded) is replaced
+                        if !g.alive() {
+                            gpu = None;
+                        }
+                    }
                 }
             }
+        } else {
+            gpu = None; // the driver went away: whatever it had set is gone with it
+            applied = false;
         }
         std::thread::sleep(std::time::Duration::from_secs(5));
     }
