@@ -109,8 +109,12 @@ impl Palette {
                 k.button_foreground,
             ) = (c(self.panel), c(self.hover), c(self.accent_bg), c(self.fg)); // active = the chosen one
             (k.list, k.list_hover, k.list_active) = (c(self.popup), c(self.hover), c(self.hover));
+            // a light knob reads on both the accent track (on) and the grey one (off), in either theme
             (k.selection, k.switch, k.switch_thumb) =
-                (c(self.accent_bg), c(self.border), c(self.muted));
+                (c(self.accent_bg), c(self.border), c(0xffffff));
+            (k.title_bar, k.title_bar_border) = (c(self.title), c(self.border));
+            (k.tab_bar, k.tab_bar_segmented, k.tab_active) = (c(self.bg), c(self.bg), c(self.bg));
+            (k.tab_foreground, k.tab_active_foreground) = (c(self.muted), c(self.fg));
             (k.danger, k.danger_foreground) = (c(self.red), c(self.bg));
             (k.success, k.warning) = (c(self.green), c(self.yellow));
             (k.scrollbar_thumb, k.scrollbar_thumb_hover) = (c(self.border), c(self.muted));

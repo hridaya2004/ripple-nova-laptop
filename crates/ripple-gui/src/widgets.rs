@@ -10,6 +10,8 @@ pub(crate) fn button(
     active: bool,
 ) -> Button {
     Button::new(id)
+        .text_size(px(TEXT_BODY))
+        .px_3()
         .label(label)
         .selected(active)
         .aria_selected(active)

@@ -36,10 +36,13 @@ impl Ui {
         let selected = tabs.iter().position(|t| *t == self.tab).unwrap_or(0);
         let labels: Vec<TabItem> = tabs
             .iter()
-            .map(|t| TabItem::new().label(t.label()))
+            .map(|t| TabItem::new().label(t.label()).flex_1()) // equal widths, filling the bar
             .collect();
         TabBar::new("tabs")
             .underline()
+            .flex_none()
+            .prefix(div().w(px(8.)))
+            .last_empty_space(div().w(px(8.)))
             .selected_index(selected)
             .on_click(cx.listener(move |ui, i: &usize, window, cx| {
                 ui.tab = tabs[*i];
