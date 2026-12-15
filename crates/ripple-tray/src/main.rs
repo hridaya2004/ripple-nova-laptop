@@ -138,7 +138,6 @@ impl Tray for RippleTray {
         vec![
             StandardItem {
                 label: "Open Ripple Control Center".into(),
-                icon_name: "ripple-nova".into(),
                 activate: Box::new(|_| open_window()),
                 ..Default::default()
             }
@@ -178,7 +177,6 @@ impl Tray for RippleTray {
             MenuItem::Separator,
             StandardItem {
                 label: "Quit".into(),
-                icon_name: "application-exit".into(),
                 activate: Box::new(|_| {
                     // closes the window if one is open (fails quietly if not), then the icon goes
                     let _ = Command::new("rcc-gui").arg("--quit").status();
