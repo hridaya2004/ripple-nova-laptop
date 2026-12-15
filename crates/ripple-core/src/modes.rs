@@ -60,8 +60,6 @@ pub enum FanControlByte {
     Turbo,
     FanBoost,
     User,
-    /// User levels 1..5 → 0x81..0x85
-    UserLevel(u8),
     UserHiMode,
 }
 
@@ -72,7 +70,6 @@ impl FanControlByte {
             Self::Turbo => 0x10,
             Self::FanBoost => 0x40,
             Self::User => 0x80,
-            Self::UserLevel(n) => 0x80 | n.min(5),
             Self::UserHiMode => 0xA0,
         }
     }
@@ -107,7 +104,6 @@ mod tests {
         assert_eq!(FanControlByte::Turbo.to_byte(), 0x10);
         assert_eq!(FanControlByte::FanBoost.to_byte(), 0x40);
         assert_eq!(FanControlByte::User.to_byte(), 0x80);
-        assert_eq!(FanControlByte::UserLevel(3).to_byte(), 0x83);
         assert_eq!(FanControlByte::UserHiMode.to_byte(), 0xA0);
     }
 }

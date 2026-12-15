@@ -25,13 +25,13 @@ pub enum Field {
 }
 
 /// The NVIDIA GPU as the window shows it, and the offsets saved for it.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct GpuView {
     pub status: GpuStatus,
     pub tune: GpuTune,
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Snapshot {
     pub model: String,
     pub backend: String,
@@ -180,7 +180,7 @@ pub enum FanMode {
 
 impl Hw {
     pub fn open() -> Self {
-        let (mut ec, ec_error) = match linux::open_auto() {
+        let (mut ec, mut ec_error) = match linux::open_auto() {
             Ok(ec) => (Some(ec), None),
             Err(e) => (None, Some(e.to_string())),
         };
@@ -191,7 +191,9 @@ impl Hw {
         // find out which profile the EC is running (right after boot only the lights know), write its
         // limits and put the button's lights on it
         if let Some(ec) = ec.as_deref_mut() {
-            let _ = control::adopt(ec, sysfs.as_ref(), &stock, &cfg.profiles);
+            if let Err(e) = control::adopt(ec, sysfs.as_ref(), &stock, &cfg.profiles) {
+                ec_error = Some(format!("could not read the running profile: {e}"));
+            }
         }
         Self {
             ec,
@@ -356,61 +358,40 @@ impl Hw {
         }
     }
 
-    /// The profiles as last saved (the CLI edits them too), and the one at `idx` in them.
-    fn profile_at(&mut self, idx: usize) -> Result<CustomProfile, String> {
-        Config::load()
-            .profiles
-            .get(idx)
-            .cloned()
-            .ok_or_else(|| "that profile is gone".to_string())
-    }
-
     /// Set one value of one of your own profiles (the stock ones are read-only). PL1 <= PL2 <= PL4 is
     /// kept by moving the other limits along. Validated, saved, and re-applied if it is running.
     pub fn set_custom(&mut self, idx: usize, field: Field, value: u8) -> Result<String, String> {
-        let mut p = self.profile_at(idx)?.preset;
-        match field {
-            Field::Pl1 => {
-                p.pl1 = value;
-                p.pl2 = p.pl2.max(value);
-                p.pl4 = p.pl4.max(p.pl2);
-            }
-            Field::Pl2 => {
-                p.pl2 = value;
-                p.pl1 = p.pl1.min(value);
-                p.pl4 = p.pl4.max(value);
-            }
-            Field::Pl4 => {
-                p.pl4 = value;
-                p.pl2 = p.pl2.min(value);
-                p.pl1 = p.pl1.min(p.pl2);
-            }
-            Field::Ctgp => p.ctgp = value,
-        }
-        self.store_custom(idx, p)
+        self.edit_custom(idx, |slot, _| with_field(slot.preset, field, value))
     }
 
     /// Back to the stock mode the profile started from.
     pub fn reset_custom(&mut self, idx: usize) -> Result<String, String> {
-        let base = self.profile_at(idx)?.base;
-        self.store_custom(idx, self.stock[base as usize])
+        self.edit_custom(idx, |slot, stock| stock[slot.base as usize])
     }
 
-    fn store_custom(&mut self, idx: usize, p: Preset) -> Result<String, String> {
-        p.validate()?;
-        let old = self.profile_at(idx)?.preset;
-        if p == old {
-            return Ok("profile unchanged".into());
-        }
+    /// Change a profile's preset: read, edit, validate and write under one config lock, so a
+    /// concurrent edit of the same profile (`rcc`) is not overwritten with a stale copy.
+    fn edit_custom(
+        &mut self,
+        idx: usize,
+        edit: impl FnOnce(&CustomProfile, &[Preset; 3]) -> Preset,
+    ) -> Result<String, String> {
         let was_running = self.is_running(Profile::Custom(idx));
-        let name = Config::update(|c| {
+        let stock = self.stock;
+        let (name, p, changed) = Config::update(|c| {
             let slot = c
                 .profiles
                 .get_mut(idx)
                 .ok_or_else(|| "that profile is gone".to_string())?;
+            let p = edit(slot, &stock);
+            p.validate()?;
+            let changed = p != slot.preset;
             slot.preset = p;
-            Ok(slot.name.clone())
+            Ok((slot.name.clone(), p, changed))
         })?;
+        if !changed {
+            return Ok("profile unchanged".into());
+        }
         if was_running {
             return self.set_profile(Profile::Custom(idx));
         }
@@ -446,18 +427,29 @@ impl Hw {
             c.profiles.push(CustomProfile { name, base, preset });
             Ok(c.profiles.len() - 1)
         })?;
-        self.set_profile(Profile::Custom(idx))
+        // the profile exists now: a failed switch is reported, not taken for a failed create
+        Ok(match self.set_profile(Profile::Custom(idx)) {
+            Ok(m) => m,
+            Err(e) => format!("profile created, but not applied: {e}"),
+        })
     }
 
     /// Delete a profile; if it was running, go back to the stock mode it started from.
-    pub fn delete_profile(&mut self, idx: usize) -> Result<String, String> {
+    /// `name` is the one the user clicked: if the list changed since (`rcc` deleted an earlier one),
+    /// the index points at another profile and nothing is deleted.
+    pub fn delete_profile(&mut self, idx: usize, name: &str) -> Result<String, String> {
         let was_running = self.is_running(Profile::Custom(idx));
         let gone = Config::update(|c| {
+            if c.profiles.get(idx).map(|p| p.name.as_str()) != Some(name) {
+                return Err("the profiles changed, nothing deleted".to_string().into());
+            }
             c.remove_profile(idx)
                 .ok_or_else(|| "that profile is gone".to_string().into())
         })?;
         if was_running {
-            self.set_profile(Profile::Stock(gone.base))?;
+            if let Err(e) = self.set_profile(Profile::Stock(gone.base)) {
+                return Ok(format!("deleted {}, but the switch back failed: {e}", gone.name));
+            }
         }
         Ok(format!("deleted {}", gone.name))
     }
@@ -663,5 +655,47 @@ impl Hw {
             .ok_or("uniwill kernel driver not loaded")?;
         control::set_attr(u, name, if on { "on" } else { "off" }).map_err(|e| e.to_string())?;
         Ok(format!("{name} → {}", if on { "on" } else { "off" }))
+    }
+}
+
+/// `p` with one value changed. PL1 <= PL2 <= PL4 holds afterwards: the other limits move along.
+fn with_field(mut p: Preset, field: Field, value: u8) -> Preset {
+    match field {
+        Field::Pl1 => {
+            p.pl1 = value;
+            p.pl2 = p.pl2.max(value);
+            p.pl4 = p.pl4.max(p.pl2);
+        }
+        Field::Pl2 => {
+            p.pl2 = value;
+            p.pl1 = p.pl1.min(value);
+            p.pl4 = p.pl4.max(value);
+        }
+        Field::Pl4 => {
+            p.pl4 = value;
+            p.pl2 = p.pl2.min(value);
+            p.pl1 = p.pl1.min(p.pl2);
+        }
+        Field::Ctgp => p.ctgp = value,
+    }
+    p
+}
+
+#[cfg(test)]
+mod clamp_tests {
+    use super::*;
+
+    #[test]
+    fn limits_stay_ordered_whichever_one_moves() {
+        let base = Preset { pl1: 45, pl2: 60, pl4: 80, ctgp: 10 };
+        for field in [Field::Pl1, Field::Pl2, Field::Pl4] {
+            for v in [5, 30, 45, 60, 70, 80] {
+                let p = with_field(base, field, v);
+                assert!(p.pl1 <= p.pl2 && p.pl2 <= p.pl4, "{v} -> {p:?}");
+            }
+        }
+        assert_eq!(with_field(base, Field::Pl1, 70).pl2, 70);
+        assert_eq!(with_field(base, Field::Pl4, 50).pl2, 50);
+        assert_eq!(with_field(base, Field::Ctgp, 5).pl1, 45);
     }
 }

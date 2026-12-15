@@ -178,6 +178,7 @@ fn main() {
         hw,
         snap: Mutex::new(Snapshot::default()),
         status: Mutex::new(String::new()),
+        turn: app::Turn::default(),
     });
     spawn_mode_button(shared.clone());
     // The control socket (after the instance lock, so a stale one is ours to replace).

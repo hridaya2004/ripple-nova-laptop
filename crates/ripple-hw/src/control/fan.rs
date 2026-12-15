@@ -11,7 +11,8 @@ const STASH_PATH: &str = "/run/ripple-nova-fan-mode";
 /// Write the profile's mode nibble into EC 1873 (lights + fan profile). While fan boost is on the
 /// nibble belongs to the boost, so the new mode is stashed and takes effect when boost ends.
 pub fn set_mode_byte(ec: &mut dyn EcAccess, p: Profile) -> HwResult<()> {
-    set_mode_byte_with(ec, p, Config::load().fan.enabled)
+    let custom_fan_on = Config::load().fan.enabled;
+    crate::linux::ec_txn(|| set_mode_byte_with(ec, p, custom_fan_on))
 }
 
 pub(super) fn set_mode_byte_with(
@@ -49,7 +50,7 @@ pub(super) fn boost_byte(cur: u8, on: bool, stash: &mut Option<u8>) -> u8 {
         }
         (cur & !FAN_MODE_MASK) | boost
     } else if boosted {
-        (cur & !FAN_MODE_MASK) | stash.take().unwrap_or(0)
+        (cur & !FAN_MODE_MASK) | (stash.take().unwrap_or(0) & FAN_MODE_MASK)
     } else {
         *stash = None;
         cur
@@ -58,6 +59,10 @@ pub(super) fn boost_byte(cur: u8, on: bool, stash: &mut Option<u8>) -> u8 {
 
 /// Switch fan boost on/off, returns `(old, new)` control byte (equal = nothing written).
 pub fn set_boost(ec: &mut dyn EcAccess, on: bool) -> HwResult<(u8, u8)> {
+    crate::linux::ec_txn(|| set_boost_locked(ec, on))
+}
+
+fn set_boost_locked(ec: &mut dyn EcAccess, on: bool) -> HwResult<(u8, u8)> {
     let mut stash = std::fs::read_to_string(STASH_PATH)
         .ok()
         .and_then(|s| s.trim().parse().ok());
@@ -268,6 +273,10 @@ pub fn fan_targets(cfg: &FanCurves, cpu: Option<f64>, gpu: Option<f64>) -> [u8; 
 
 /// Hand the fans back to the firmware: drop the manual bit, keep the mode.
 pub fn fan_release(ec: &mut dyn EcAccess) -> HwResult<()> {
+    crate::linux::ec_txn(|| fan_release_locked(ec))
+}
+
+fn fan_release_locked(ec: &mut dyn EcAccess) -> HwResult<()> {
     let byte = ec.read(addr::MAFAN_CONTROL_BYTE)?;
     if byte & MANUAL_BIT == 0 {
         return Ok(());
@@ -275,7 +284,7 @@ pub fn fan_release(ec: &mut dyn EcAccess) -> HwResult<()> {
     if is_boosted(byte) {
         set_boost(ec, false)?; // restores the pre-boost mode, or Gaming (nibble 0) without a stash
     } else {
-        ec.write(addr::MAFAN_CONTROL_BYTE, byte & !MANUAL_BIT)?;
+        ec.write_verified(addr::MAFAN_CONTROL_BYTE, byte & !MANUAL_BIT)?;
     }
     Ok(())
 }
@@ -288,7 +297,12 @@ pub struct FanEngine {
     pub(super) ours: bool,
     /// The EC sets both duties to full when the mode byte changes; wait before writing ours.
     pub(super) settle: std::time::Duration,
+    /// Failed ticks in a row; at `MAX_FAILS` the fans go back to the firmware.
+    pub(super) fails: u32,
 }
+
+/// Failed ticks in a row before the engine hands the fans back to the firmware.
+pub(super) const MAX_FAILS: u32 = 3;
 
 impl Default for FanEngine {
     fn default() -> Self {
@@ -296,12 +310,34 @@ impl Default for FanEngine {
             duty: [100; 2],
             ours: false,
             settle: std::time::Duration::from_millis(500),
+            fails: 0,
         }
     }
 }
 
 impl FanEngine {
     pub fn tick(
+        &mut self,
+        ec: &mut dyn EcAccess,
+        cfg: &FanCurves,
+        cpu: Option<f64>,
+        gpu: Option<f64>,
+    ) -> HwResult<()> {
+        let out = crate::linux::ec_txn(|| self.tick_locked(ec, cfg, cpu, gpu));
+        if out.is_ok() {
+            self.fails = 0;
+        } else {
+            // blind (readings or writes do not get through): the firmware is safer than our last
+            // duty. If handing back fails too, `ours` stays set and the next tick tries again.
+            self.fails += 1;
+            if self.fails >= MAX_FAILS {
+                let _ = self.stop(ec);
+            }
+        }
+        out
+    }
+
+    fn tick_locked(
         &mut self,
         ec: &mut dyn EcAccess,
         cfg: &FanCurves,
@@ -347,17 +383,18 @@ impl FanEngine {
     }
 }
 
-/// CPU and GPU temperature (°C) out of the hwmon readings, by label, else by position.
+/// CPU and GPU temperature (°C) out of the hwmon readings, by label, else the hottest sensor (an
+/// unrelated cool one must not slow the fans).
 pub fn cpu_gpu_temps(s: &crate::linux::Sensors) -> (Option<f64>, Option<f64>) {
-    let by = |name: &str, pos: usize| {
+    let by = |name: &str| {
         let hit = s
             .temps
             .iter()
             .find(|(l, _)| l.to_ascii_uppercase().contains(name))
-            .or_else(|| s.temps.get(pos));
+            .or_else(|| s.temps.iter().max_by_key(|(_, mv)| *mv));
         hit.map(|(_, mv)| f64::from(*mv) / 1000.0)
     };
-    (by("CPU", 0), by("GPU", 1))
+    (by("CPU"), by("GPU"))
 }
 
 /// Is Boost on? Boost is the manual bit with both duties at full (200). In Gaming the custom fan

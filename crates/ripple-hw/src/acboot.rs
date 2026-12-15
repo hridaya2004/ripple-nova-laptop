@@ -23,7 +23,7 @@ const BYTE: usize = 4 + 95;
 /// A firmware read blocks for about 15 ms and the window and the daemon look every second: look at most this often.
 const MAX_AGE: Duration = Duration::from_secs(30);
 /// `FS_IMMUTABLE_FL`: efivarfs files are immutable until the flag is cleared (`chattr -i`).
-const IMMUTABLE: libc::c_long = 0x10;
+const IMMUTABLE: libc::c_int = 0x10;
 
 pub struct AcBoot {
     path: PathBuf,
@@ -46,9 +46,9 @@ fn with_byte(img: &[u8], on: bool) -> HwResult<Vec<u8>> {
     Ok(new)
 }
 
-fn set_flags(fd: i32, flags: libc::c_long) -> std::io::Result<()> {
-    // SAFETY: FS_IOC_SETFLAGS reads one `long` from the pointer it is given.
-    let r = unsafe { libc::ioctl(fd, libc::FS_IOC_SETFLAGS, &flags as *const libc::c_long) };
+fn set_flags(fd: i32, flags: libc::c_int) -> std::io::Result<()> {
+    // SAFETY: FS_IOC_SETFLAGS reads one `int` (the kernel copies an int though the request number says long) from the pointer it is given.
+    let r = unsafe { libc::ioctl(fd, libc::FS_IOC_SETFLAGS, &flags as *const libc::c_int) };
     if r < 0 {
         return Err(std::io::Error::last_os_error());
     }
@@ -104,10 +104,10 @@ impl AcBoot {
         let p = &self.path;
         let flags_fd = std::fs::File::open(p).map_err(|e| crate::linux::map_io(e, p))?;
         let fd = flags_fd.as_raw_fd();
-        let mut flags: libc::c_long = 0;
-        // SAFETY: FS_IOC_GETFLAGS writes one `long` into the pointer it is given. It fails on a plain file (tests).
+        let mut flags: libc::c_int = 0;
+        // SAFETY: FS_IOC_GETFLAGS writes one `int` into the pointer it is given. It fails on a plain file (tests).
         let got =
-            unsafe { libc::ioctl(fd, libc::FS_IOC_GETFLAGS, &mut flags as *mut libc::c_long) } == 0;
+            unsafe { libc::ioctl(fd, libc::FS_IOC_GETFLAGS, &mut flags as *mut libc::c_int) } == 0;
         let locked = got && flags & IMMUTABLE != 0;
         if locked {
             set_flags(fd, flags & !IMMUTABLE).map_err(|e| crate::linux::map_io(e, p))?;
@@ -118,9 +118,8 @@ impl AcBoot {
             .write(true)
             .open(p)
             .and_then(|mut f| f.write(new));
-        if locked {
-            let _ = set_flags(fd, flags); // put the flag back whether or not the write worked
-        }
+        // put the flag back whether or not the write worked
+        let relocked = if locked { set_flags(fd, flags) } else { Ok(()) };
         match wrote {
             Ok(n) if n == new.len() => {}
             Ok(n) => {
@@ -132,6 +131,7 @@ impl AcBoot {
             }
             Err(e) => return Err(crate::linux::map_io(e, p)),
         }
+        relocked.map_err(|e| crate::linux::map_io(e, p))?;
         if Self::read(p)? != new {
             return Err(HwError::Other(
                 "the firmware variable does not read back as written".into(),

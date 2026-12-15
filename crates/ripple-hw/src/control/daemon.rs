@@ -70,35 +70,65 @@ pub fn popup_loop(stop: &std::sync::atomic::AtomicBool) {
 /// so the fans stay with the firmware. Hands the fans back when `stop` is set.
 pub fn fan_loop(stop: &std::sync::atomic::AtomicBool) {
     use std::sync::atomic::Ordering::Relaxed;
-    let mut ec = match crate::linux::open_auto() {
-        Ok(ec) => ec,
-        Err(e) => return eprintln!("fan engine: {e}"),
+    // the uniwill driver can bind a moment after the daemon starts: wait for it, do not give up
+    let (mut ec, sysfs) = loop {
+        match (crate::linux::open_auto(), SysfsEc::probe()) {
+            (Ok(ec), Ok(sysfs)) => break (ec, sysfs),
+            (ec, sysfs) => {
+                let why = ec.err().map(|e| e.to_string()).or(sysfs.err().map(|e| e.to_string()));
+                eprintln!("fan engine: {}; trying again every 10 s", why.unwrap_or_default());
+            }
+        }
+        for _ in 0..10 {
+            if stop.load(Relaxed) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
     };
-    let Ok(sysfs) = SysfsEc::probe() else {
-        return eprintln!(
-            "fan engine: no uniwill hwmon (kernel driver not loaded), fans stay with the firmware"
-        );
+    // Only one engine may drive the fans (this daemon's, or `rcc fan custom run`): two would fight
+    // over the duty registers. Wait for the other to end.
+    let mut said = false;
+    let _engine_lock = loop {
+        if let Some(l) = try_follow_lock_at(std::path::Path::new("/run/ripple-nova-fan.lock")) {
+            break l;
+        }
+        if !said {
+            eprintln!("fan engine: another engine drives the fans, waiting for it");
+            said = true;
+        }
+        if stop.load(Relaxed) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
     };
     let mut engine = FanEngine::default();
     let stock = stock(Some(ec.as_mut()));
-    let mut last_err = String::new(); // a persistent error is reported once, not every tick
-    while !stop.load(Relaxed) {
-        // each profile has its own curves: the ones of what is running (Gaming's when it matches none)
-        let cfg = Config::load();
-        let now = running(ec.as_mut(), &stock, &cfg.profiles).ok().flatten();
-        let curves = cfg.fan_curves(now.unwrap_or(Profile::Stock(OperatingMode::Gaming)));
-        let (cpu, gpu) = sysfs.sensors().map_or((None, None), |s| cpu_gpu_temps(&s));
-        match engine.tick(ec.as_mut(), &curves, cpu, gpu) {
-            Ok(()) => last_err.clear(),
-            Err(e) if e.to_string() != last_err => {
-                last_err = e.to_string();
-                eprintln!("fan engine: {last_err}");
+    // A panic must not leave the fans on a manual duty: catch it, hand them back, then return (the
+    // daemon exits when this does, so systemd restarts it).
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let mut last_err = String::new(); // a persistent error is reported once, not every tick
+        while !stop.load(Relaxed) {
+            // each profile has its own curves: the ones of what is running (Gaming's when it matches none)
+            let cfg = Config::load();
+            let now = running(ec.as_mut(), &stock, &cfg.profiles).ok().flatten();
+            let curves = cfg.fan_curves(now.unwrap_or(Profile::Stock(OperatingMode::Gaming)));
+            let (cpu, gpu) = sysfs.sensors().map_or((None, None), |s| cpu_gpu_temps(&s));
+            match engine.tick(ec.as_mut(), &curves, cpu, gpu) {
+                Ok(()) => last_err.clear(),
+                Err(e) if e.to_string() != last_err => {
+                    last_err = e.to_string();
+                    eprintln!("fan engine: {last_err}");
+                }
+                Err(_) => {}
             }
-            Err(_) => {}
+            std::thread::sleep(FAN_TICK);
         }
-        std::thread::sleep(FAN_TICK);
-    }
+    }));
     let _ = engine.stop(ec.as_mut());
+    if ran.is_err() {
+        eprintln!("fan engine: panicked, fans handed back");
+    }
 }
 
 /// Only one process should follow the mode button (two would each cycle the profile). Followers

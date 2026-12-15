@@ -8,7 +8,7 @@ if [ -e "$lock" ] && ! flock -n "$lock" true 2>/dev/null; then
 	exec @BINDIR@/rcc-gui --show
 fi
 if sudo -n -l @BINDIR@/rcc-gui >/dev/null 2>&1; then
-	exec sudo -n @BINDIR@/rcc-gui "$@"
+	exec sudo -n @BINDIR@/rcc-gui   # no arguments: sudoers allows the bare command only
 fi
 # pkexec starts with a clean environment, so the display variables are passed through.
 set --

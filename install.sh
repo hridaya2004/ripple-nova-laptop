@@ -178,9 +178,12 @@ if [ "$SUDOERS" = 1 ]; then
     who=${SUDO_USER:-$(id -un)}
     if [ "$who" = root ]; then
         warn "running as root without SUDO_USER: no sudoers rule written (the window asks polkit)"
+    elif [ -n "$DESTDIR" ]; then
+        # a staged package would carry a NOPASSWD rule for whoever built it
+        warn "DESTDIR set: no sudoers rule written (the window asks polkit)"
     else
         sed "s|@BINDIR@|$BINDIR|g; s|@USER@|$who|g" dist/ripple-nova.sudoers > "$tmp/sudoers"
-        if live; then
+        if command -v visudo >/dev/null 2>&1; then
             $SUDO visudo -cf "$tmp/sudoers" >/dev/null || die "the generated sudoers rule does not parse; nothing was written to /etc/sudoers.d"
         fi
         $SUDO install -Dm440 "$tmp/sudoers" "$DESTDIR/etc/sudoers.d/ripple-nova"
@@ -203,7 +206,10 @@ if live; then
     fi
     # The tray helper runs as you. Restart it to pick up the new build, but only when it was running or the login
     # entry is on: with Open at login off nothing but the window starts it.
-    if pgrep -x rcc-tray >/dev/null 2>&1 || [ -e /etc/xdg/autostart/ripple-nova.desktop ]; then
+    if [ "$(id -u)" -eq 0 ]; then
+        # as root there is no user manager, and starting the tray from here would run it as root
+        say "not restarting the tray icon helper as root: log out and in, or run  rcc-tray  as yourself"
+    elif pgrep -x rcc-tray >/dev/null 2>&1 || [ -e /etc/xdg/autostart/ripple-nova.desktop ]; then
         say "restarting the tray icon helper (it waits until the desktop has a tray)"
         systemctl --user stop ripple-nova-tray 2>/dev/null || true
         pkill -x rcc-tray 2>/dev/null || true

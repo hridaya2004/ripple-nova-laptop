@@ -64,3 +64,22 @@ pub(super) fn ec_cmd(cli: &Cli, cmd: &EcCmd) -> CmdResult {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::parse_addr;
+
+    #[test]
+    fn addresses_parse_in_decimal_and_hex() {
+        assert_eq!(parse_addr("1873").unwrap(), 1873);
+        assert_eq!(parse_addr(" 0x751 ").unwrap(), 0x751);
+        assert_eq!(parse_addr("0X751").unwrap(), 0x751);
+    }
+
+    #[test]
+    fn bad_addresses_are_errors() {
+        for s in ["", "0x", "zz", "65536", "-1", "0x10000"] {
+            assert!(parse_addr(s).is_err(), "{s}");
+        }
+    }
+}

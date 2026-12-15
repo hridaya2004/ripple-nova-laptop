@@ -102,6 +102,10 @@ impl Ui {
             },
             |i| {
                 Box::new(move |hw| {
+                    if i == 0 {
+                        // brightness 0 is "off" (black is not a colour for the EC); the colour is remembered
+                        return hw.set_keyboard_off();
+                    }
                     let cur = hw.hsv();
                     hw.set_keyboard(Hsv {
                         v: i as u8 * 5,

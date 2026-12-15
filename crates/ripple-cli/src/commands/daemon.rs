@@ -16,7 +16,13 @@ pub(super) fn watch(cli: &Cli) -> CmdResult {
     // The custom fan profile (when switched on) runs inside this daemon, independent of the button
     // lock below: it must not wait for a GUI that holds it.
     static NEVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    std::thread::spawn(|| control::fan_loop(&NEVER));
+    // It only returns after a panic. Then the daemon must go down too (it has handed the fans back):
+    // systemd restarts it and `ExecStopPost` releases the fans once more.
+    std::thread::spawn(|| {
+        control::fan_loop(&NEVER);
+        eprintln!("fan engine stopped, exiting");
+        std::process::exit(1);
+    });
     // before the popup loop looks, so the restored USB powershare is not announced at every boot
     control::restore_powershare();
     // Popups for profile / fan boost / toggle changes, whoever makes them: the daemon is always there.

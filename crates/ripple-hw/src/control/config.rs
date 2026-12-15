@@ -72,19 +72,25 @@ impl Config {
 
     /// The file's config; a missing file is the defaults, an unreadable or damaged one is an error.
     fn read(path: &Path) -> HwResult<Self> {
+        Self::read_checked(path).map(|(cfg, _)| cfg)
+    }
+
+    /// `read`, plus whether `settle` had to drop an invalid entry.
+    fn read_checked(path: &Path) -> HwResult<(Self, bool)> {
         let mut cfg = match std::fs::read_to_string(path) {
             Ok(t) => serde_json::from_str::<Self>(&t)
                 .map_err(|e| HwError::Other(format!("{} is damaged: {e}", path.display())))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::empty(),
             Err(e) => return Err(e.into()),
         };
-        cfg.settle();
-        Ok(cfg)
+        let dropped = cfg.settle();
+        Ok((cfg, dropped))
     }
 
     /// Bring an old or damaged config in line: the single custom preset of older versions becomes the
-    /// first profile (only when it was changed from the default), invalid profiles and curves are dropped.
-    pub(super) fn settle(&mut self) {
+    /// first profile (only when it was changed from the default), invalid profiles and curves are dropped
+    /// (`true` when something was).
+    pub(super) fn settle(&mut self) -> bool {
         if let Some(old) = self.custom.take() {
             if self.profiles.is_empty() && old != default_custom() {
                 self.profiles.push(CustomProfile {
@@ -94,11 +100,14 @@ impl Config {
                 });
             }
         }
+        let before = (self.profiles.len(), self.fan_sets.len());
         self.profiles.retain(|c| c.preset.validate().is_ok());
         self.fan_sets.retain(|_, set| set.validate().is_ok());
-        if self.gpu.validate().is_err() {
+        let gpu_bad = self.gpu.validate().is_err();
+        if gpu_bad {
             self.gpu = crate::gpu::GpuTune::default();
         }
+        gpu_bad || before != (self.profiles.len(), self.fan_sets.len())
     }
 
     /// A profile's name as shown in messages: the stock modes in lowercase, one of yours by its own name.
@@ -193,7 +202,14 @@ impl Config {
 
     pub fn update_at<R>(path: &Path, f: impl FnOnce(&mut Self) -> HwResult<R>) -> HwResult<R> {
         store::locked(path, || {
-            Ok(Self::read(path).and_then(|mut cfg| {
+            Ok(Self::read_checked(path).and_then(|(mut cfg, dropped)| {
+                // saving would erase the invalid entries for good: leave the file to be fixed by hand
+                if dropped {
+                    return Err(HwError::Other(format!(
+                        "{} has an invalid profile, curve or GPU value: fix or remove it first",
+                        path.display()
+                    )));
+                }
                 let out = f(&mut cfg)?;
                 let text = serde_json::to_string_pretty(&cfg)
                     .map_err(|e| HwError::Other(e.to_string()))?;

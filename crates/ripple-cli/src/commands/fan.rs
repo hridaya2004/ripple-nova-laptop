@@ -78,11 +78,6 @@ pub(super) fn fan(cli: &Cli, cmd: &FanCmd) -> CmdResult {
             println!("fans handed back to the firmware");
             Ok(())
         }
-        FanCmd::Level { level } => Err(format!(
-            "fan level {level} refused: user fan levels (0x81..0x85) read their PWM from tables that are \
-             empty on this EC (curve RAM 3840..4095 is all zero; regs 1859..1862 are GPU cTGP/Dynamic \
-             Boost here), so the fans could be told to stop. Use `fan custom` or `fan boost on|off`."
-        )),
     }
 }
 
@@ -174,17 +169,17 @@ pub(super) fn fan_custom(cli: &Cli, cmd: &CustomFanCmd) -> CmdResult {
             println!("curves of {label} back to the default preset");
         }
         CustomFanCmd::Run { seconds } => {
-            static STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            ripple_hw::stop_on_signals(); // Ctrl+C hands the fans back
             if let Some(s) = *seconds {
                 std::thread::spawn(move || {
                     std::thread::sleep(std::time::Duration::from_secs(s));
-                    STOP.store(true, std::sync::atomic::Ordering::Relaxed);
+                    ripple_hw::STOP_SIGNAL.store(true, std::sync::atomic::Ordering::Relaxed);
                 });
             }
             if !cfg.fan.enabled {
                 return Err("the custom profile is off: `rcc fan custom on` first".into());
             }
-            control::fan_loop(&STOP);
+            control::fan_loop(&ripple_hw::STOP_SIGNAL);
         }
     }
     Ok(())

@@ -324,9 +324,9 @@ machine (profile, lights) is unchanged. Safety rules, all enforced in code:
 - a curve must reach at least 60 % at 85 °C and may never fall as the temperature rises;
 - fans slow down gradually (2 points per second), speed up at once;
 - turning it off, stopping the service or a service crash hands the fans back to the firmware
-  (`ExecStopPost=rcc fan release`). If you stop a manual `rcc fan custom run` with Ctrl+C, run `rcc fan release`.
+  (`ExecStopPost=rcc fan release`). `rcc fan custom run` hands the fans back on Ctrl+C.
 
-Use the daemon's engine only: never run `rcc fan custom run` next to the service.
+Only one engine drives the fans: `rcc fan custom run` waits while the service's engine runs.
 
 ## Command line
 
@@ -350,7 +350,7 @@ sudo rcc gpu set --core 50 --mem 200 # save the clock offsets in MHz; `rcc gpu o
 
 - This writes EC registers and drives fans by hand. The failsafes above exist, but a wrong register can cost you
   a reboot; the EC rewrites some of what we write, and the register map came from reverse engineering.
-- Raw EC writes (`rcc ec write`) are refused outside the known register map unless you add `--force`.
+- Raw EC writes (`rcc ec write`) are refused outside the known register map unless you add `--force`. Inside the map is not the same as safe: it includes battery and identity registers, so `rcc ec write` stays a developer tool.
 - The AC Auto-Boot toggle writes a UEFI variable of the firmware, see
   [Why AC Auto-Boot is set by the app](#why-ac-auto-boot-is-set-by-the-app). Only one byte changes and unknown
   layouts are refused, but it is still a write to firmware storage.

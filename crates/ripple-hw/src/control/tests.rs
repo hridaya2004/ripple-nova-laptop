@@ -478,6 +478,53 @@ fn engine_takes_over_on_top_of_the_mode_and_hands_back() {
     assert_eq!(ec.read(addr::MAFAN_CONTROL_BYTE).unwrap(), 0x37);
 }
 
+/// A fan EC whose duty registers stop answering once `blind` is set (the mode byte still works).
+struct BlindEc(FanEc, bool);
+impl EcAccess for BlindEc {
+    fn name(&self) -> &str {
+        "blind-mock"
+    }
+    fn read(&mut self, a: u16) -> HwResult<u8> {
+        self.0.read(a)
+    }
+    fn write(&mut self, a: u16, v: u8) -> HwResult<()> {
+        self.0.write(a, v)
+    }
+    fn fan_duty(&mut self, f: u8) -> HwResult<u8> {
+        if self.1 {
+            return Err(HwError::EcFail { addr: 0x1804 });
+        }
+        self.0.fan_duty(f)
+    }
+    fn set_fan_duty(&mut self, f: u8, d: u8) -> HwResult<()> {
+        self.0.set_fan_duty(f, d)
+    }
+}
+
+#[test]
+fn engine_hands_the_fans_back_when_it_goes_blind() {
+    let mut ec = BlindEc(
+        FanEc(crate::mock::MockEc::with(addr::MAFAN_CONTROL_BYTE, 0xA7), [60, 0]),
+        false,
+    );
+    let cfg = FanCurves {
+        enabled: true,
+        ..FanCurves::default()
+    };
+    let mut eng = FanEngine {
+        settle: std::time::Duration::ZERO,
+        ..FanEngine::default()
+    };
+    eng.tick(&mut ec, &cfg, Some(40.0), Some(40.0)).unwrap();
+    assert!(is_manual(ec.read(addr::MAFAN_CONTROL_BYTE).unwrap()));
+    ec.1 = true;
+    for _ in 0..MAX_FAILS {
+        assert!(eng.tick(&mut ec, &cfg, Some(40.0), Some(40.0)).is_err());
+    }
+    // the manual bit is gone, the mode is kept
+    assert_eq!(ec.read(addr::MAFAN_CONTROL_BYTE).unwrap(), 0xA7);
+}
+
 #[test]
 fn mode_byte_only_keeps_the_manual_bit_the_engine_set() {
     use OperatingMode::*;
@@ -1044,6 +1091,21 @@ fn a_damaged_file_is_left_alone_and_a_failed_edit_writes_nothing() {
     });
     assert!(r.is_err());
     assert!(Config::load_from(&path).touchpad_on);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[test]
+fn an_edit_never_erases_an_invalid_profile_it_cannot_keep() {
+    let path = temp_config("invalid-profile");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let bad = r#"{"profiles":[{"name":"x","base":"turbo","preset":{"pl1":250,"pl2":250,"pl4":250,"ctgp":0}}]}"#;
+    std::fs::write(&path, bad).unwrap();
+    let r = Config::update_at(&path, |c| {
+        c.touchpad_on = false;
+        Ok(())
+    });
+    assert!(r.is_err());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), bad);
     let _ = std::fs::remove_dir_all(path.parent().unwrap());
 }
 

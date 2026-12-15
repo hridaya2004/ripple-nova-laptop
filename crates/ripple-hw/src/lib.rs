@@ -142,6 +142,21 @@ pub trait EcAccess: Send {
     }
 }
 
+/// Set by SIGINT/SIGTERM once [`stop_on_signals`] ran: loops that drive hardware watch it, so they
+/// hand it back instead of dying with it in a manual state.
+pub static STOP_SIGNAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Make Ctrl+C and `kill` set [`STOP_SIGNAL`] instead of ending the process on the spot.
+pub fn stop_on_signals() {
+    extern "C" fn on_signal(_: libc::c_int) {
+        STOP_SIGNAL.store(true, std::sync::atomic::Ordering::Relaxed); // async-signal-safe: one atomic store
+    }
+    for sig in [libc::SIGINT, libc::SIGTERM] {
+        // SAFETY: installs a handler that only stores to an atomic.
+        unsafe { libc::signal(sig, on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t) };
+    }
+}
+
 /// Effective uid out of `/proc/self/status` (`Uid: real effective saved fs`).
 fn euid_from_status(status: &str) -> Option<u32> {
     let line = status.lines().find_map(|l| l.strip_prefix("Uid:"))?;

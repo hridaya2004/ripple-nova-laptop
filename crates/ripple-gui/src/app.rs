@@ -60,6 +60,40 @@ pub(crate) struct Shared {
     /// Last action / hardware-button result for the status bar. Kept out of `hw`: saying something
     /// must never wait for the EC.
     pub(crate) status: Mutex<String>,
+    /// Hardware jobs run in the order they were clicked (a `Mutex` alone is not FIFO).
+    pub(crate) turn: Turn,
+}
+
+/// A ticket queue: `take` on the UI thread in click order, `wait` in the background until it is that
+/// ticket's turn, and the guard `wait` returns passes the turn on (also when the job panics).
+#[derive(Default)]
+pub(crate) struct Turn {
+    next: std::sync::atomic::AtomicU64,
+    serving: Mutex<u64>,
+    changed: std::sync::Condvar,
+}
+
+pub(crate) struct TurnGuard<'a>(&'a Turn);
+
+impl Turn {
+    pub(crate) fn take(&self) -> u64 {
+        self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+
+    pub(crate) fn wait(&self, ticket: u64) -> TurnGuard<'_> {
+        let mut serving = lock(&self.serving);
+        while *serving != ticket {
+            serving = self.changed.wait(serving).unwrap_or_else(|e| e.into_inner());
+        }
+        TurnGuard(self)
+    }
+}
+
+impl Drop for TurnGuard<'_> {
+    fn drop(&mut self) {
+        *lock(&self.0.serving) += 1;
+        self.0.changed.notify_all();
+    }
 }
 
 impl Shared {
@@ -88,6 +122,10 @@ pub(crate) struct Ui {
     pub(crate) dropdown_open: bool,
     /// The profile whose Delete button was clicked once (a second click deletes it).
     pub(crate) confirm_delete: Option<usize>,
+    /// Name of that profile when the button was armed (the index can shift under a CLI edit).
+    confirm_name: String,
+    /// The status-bar text last drawn (it lives outside the snapshot).
+    seen_status: String,
     /// The two text fields: the keyboard colour as hex, and the font family.
     pub(crate) hex: Entity<InputState>,
     pub(crate) font: Entity<InputState>,
@@ -119,13 +157,21 @@ impl Ui {
         // The hardware is polled by a background thread; this only mirrors the latest snapshot. Err =
         // the view is gone, stop.
         cx.spawn(async move |this, cx| loop {
-            let snap = latest.latest();
+            // the settings file is read off the UI thread; a redraw only when something shown changed
+            let probe = latest.clone();
+            let (snap, status, popups) = cx
+                .background_executor()
+                .spawn(async move { (probe.latest(), lock(&probe.status).clone(), popups_enabled()) })
+                .await;
             if this
                 .update(cx, |ui, cx| {
-                    ui.snap = snap;
-                    // the tray icon's menu and `rcc popups` change it too; a stale copy would also be saved back
-                    ui.settings.popups = popups_enabled();
-                    cx.notify();
+                    // the tray icon's menu and `rcc popups` change popups too; a stale copy would also be saved back
+                    if ui.snap != snap || ui.seen_status != status || ui.settings.popups != popups {
+                        ui.snap = snap;
+                        ui.seen_status = status;
+                        ui.settings.popups = popups;
+                        cx.notify();
+                    }
                 })
                 .is_err()
             {
@@ -174,6 +220,8 @@ impl Ui {
             system_font,
             dropdown_open: start.open && start.tab == Tab::Profiles,
             confirm_delete: None,
+            confirm_name: String::new(),
+            seen_status: String::new(),
             hex,
             font,
             hex_focused: false,
@@ -244,10 +292,12 @@ impl Ui {
         landed: fn(&mut Self),
     ) {
         let shared = self.shared.clone();
+        let ticket = shared.turn.take();
         cx.spawn(async move |this, cx| {
             let snap = cx
                 .background_executor()
                 .spawn(async move {
+                    let _turn = shared.turn.wait(ticket);
                     let mut hw = lock(&shared.hw);
                     shared.say(job(&mut hw).unwrap_or_else(|e| format!("error: {e}")));
                     hw.snapshot()
@@ -272,10 +322,12 @@ impl Ui {
     /// Delete on the second click within a few seconds; the first only arms the button.
     pub(crate) fn delete_clicked(&mut self, idx: usize, cx: &mut Context<Self>) {
         if self.confirm_delete == Some(idx) {
-            self.act(cx, move |hw| hw.delete_profile(idx));
+            let name = std::mem::take(&mut self.confirm_name);
+            self.act(cx, move |hw| hw.delete_profile(idx, &name));
             return;
         }
         self.confirm_delete = Some(idx);
+        self.confirm_name = self.snap.customs.get(idx).map_or_else(String::new, |c| c.name.clone());
         cx.notify();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(DELETE_ARM_TIME).await;
@@ -290,31 +342,48 @@ impl Ui {
         .detach();
     }
 
-    /// Switch the open-at-login entry; the result (or error) goes to the status bar.
+    /// Switch the open-at-login entry; the result (or error) goes to the status bar. Installing copies
+    /// the whole binary, so it runs off the UI thread.
     pub(crate) fn toggle_autostart(&mut self, cx: &mut Context<Self>) {
-        let layout = autostart::Layout::system();
-        let res = if layout.is_enabled() {
-            layout.disable().map(|()| "open at login: off".to_string())
-        } else {
-            enable_autostart(&layout, self.settings.start_minimized)
-                .map(|()| "open at login: on".to_string())
-        };
-        self.shared
-            .say(res.unwrap_or_else(|e| format!("error: open at login: {e}")));
-        self.autostart = layout.is_enabled();
-        cx.notify();
+        let (shared, minimized) = (self.shared.clone(), self.settings.start_minimized);
+        cx.spawn(async move |this, cx| {
+            let on = cx
+                .background_executor()
+                .spawn(async move {
+                    let layout = autostart::Layout::system();
+                    let res = if layout.is_enabled() {
+                        layout.disable().map(|()| "open at login: off".to_string())
+                    } else {
+                        enable_autostart(&layout, minimized).map(|()| "open at login: on".to_string())
+                    };
+                    shared.say(res.unwrap_or_else(|e| format!("error: open at login: {e}")));
+                    layout.is_enabled()
+                })
+                .await;
+            this.update(cx, |ui, cx| {
+                ui.autostart = on;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// "Start minimized" (tray icon only at login): saved, and the login script is rewritten when
     /// open-at-login is on.
     pub(crate) fn toggle_start_minimized(&mut self, cx: &mut Context<Self>) {
         self.settings.start_minimized = !self.settings.start_minimized;
-        let layout = autostart::Layout::system();
-        if layout.is_enabled() {
-            if let Err(e) = enable_autostart(&layout, self.settings.start_minimized) {
-                self.shared.say(format!("error: open at login: {e}"));
-            }
-        }
+        let (shared, minimized) = (self.shared.clone(), self.settings.start_minimized);
+        cx.background_executor()
+            .spawn(async move {
+                let layout = autostart::Layout::system();
+                if layout.is_enabled() {
+                    if let Err(e) = enable_autostart(&layout, minimized) {
+                        shared.say(format!("error: open at login: {e}"));
+                    }
+                }
+            })
+            .detach();
         self.save_settings(cx);
     }
 
@@ -491,7 +560,13 @@ impl Render for Ui {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_inputs(window, cx);
         let p = self.p();
-        let body = match self.tab {
+        // the tab bar hides Graphics without a GPU (and shows Profiles then): draw what it shows
+        let tab = if self.tab == Tab::Graphics && self.snap.gpu.is_none() {
+            Tab::Profiles
+        } else {
+            self.tab
+        };
+        let body = match tab {
             Tab::Profiles => self.profiles_tab(cx),
             Tab::Fan => self.fan_tab(cx),
             Tab::Keyboard => self.keyboard_tab(cx),

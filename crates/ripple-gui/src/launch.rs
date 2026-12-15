@@ -69,7 +69,11 @@ pub(crate) fn spawn_mode_button(shared: Arc<Shared>) {
             }
         };
         lock(&shared.hw).button = true;
-        while control::wait_mode_key(&mut dev).is_ok() {
+        loop {
+            if let Err(e) = control::wait_mode_key(&mut dev) {
+                shared.say(format!("mode button stopped: {e}"));
+                break;
+            }
             shared.say(lock(&shared.hw).cycle_profile());
         }
         lock(&shared.hw).button = false;

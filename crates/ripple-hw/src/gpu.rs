@@ -87,13 +87,24 @@ pub struct Gpu {
     temp: GetUintOf,
     clock: GetUintOf,
     pstate: GetInt,
+    /// `nvmlShutdown`: balances the `nvmlInit_v2` of `open`, so reopening does not leak sessions.
+    shutdown: Option<unsafe extern "C" fn() -> c_int>,
+}
+
+impl Drop for Gpu {
+    fn drop(&mut self) {
+        if let Some(f) = self.shutdown {
+            // SAFETY: nvmlShutdown takes no arguments; NVML counts init/shutdown pairs.
+            unsafe { f() };
+        }
+    }
 }
 
 // SAFETY: NVML is documented as thread safe, and `dev` is only an opaque handle it gave us.
 unsafe impl Send for Gpu {}
 
 /// What the window shows about the GPU. Watts are NVML's milliwatts divided down.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct GpuStatus {
     pub name: String,
     pub power_w: Option<f64>,
@@ -138,7 +149,8 @@ fn check(call: &str, code: c_int) -> HwResult<()> {
 unsafe fn sym<F: Copy>(lib: *mut c_void, name: &CStr) -> Option<F> {
     // SAFETY: dlsym on a handle dlopen returned, with a valid C string.
     let p = unsafe { libc::dlsym(lib, name.as_ptr()) };
-    // SAFETY: the caller promises F is the function's type; a function pointer is pointer-sized.
+    const { assert!(std::mem::size_of::<F>() == std::mem::size_of::<*mut c_void>()) };
+    // SAFETY: the caller promises F is the function's type; a function pointer is pointer-sized (asserted above).
     (!p.is_null()).then(|| unsafe { std::mem::transmute_copy::<*mut c_void, F>(&p) })
 }
 
@@ -209,6 +221,7 @@ impl Gpu {
                 temp: need!(c"nvmlDeviceGetTemperature"),
                 clock: need!(c"nvmlDeviceGetClockInfo"),
                 pstate: need!(c"nvmlDeviceGetPerformanceState"),
+                shutdown: sym(lib, c"nvmlShutdown"),
             })
         }
     }
@@ -243,13 +256,22 @@ impl Gpu {
                 )));
             }
         }
+        let before = self.offsets().ok();
         // SAFETY: NVML setters taking a device handle and the offset.
         check("nvmlDeviceSetGpcClkVfOffset", unsafe {
             (self.set_core)(self.dev, core)
         })?;
-        check("nvmlDeviceSetMemClkVfOffset", unsafe {
+        let mem_set = check("nvmlDeviceSetMemClkVfOffset", unsafe {
             (self.set_mem)(self.dev, mem)
-        })
+        });
+        if mem_set.is_err() {
+            // do not leave half of the pair applied
+            if let Some((c, _)) = before {
+                // SAFETY: as above.
+                let _ = unsafe { (self.set_core)(self.dev, c) };
+            }
+        }
+        mem_set
     }
 
     /// Bring the GPU's offsets to what `tune` wants. `true` when something was set.

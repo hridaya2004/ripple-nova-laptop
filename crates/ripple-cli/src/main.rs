@@ -84,7 +84,7 @@ pub enum Command {
     /// Live sensor table (uniwill hwmon, falls back to EC)
     Monitor {
         /// Refresh interval in seconds
-        #[arg(long, default_value_t = 1.0)]
+        #[arg(long, default_value_t = 1.0, value_parser = parse_interval)]
         interval: f64,
     },
     /// Performance profile (Office/Gaming/Turbo): show, set, cycle
@@ -236,11 +236,6 @@ pub enum FanCmd {
         #[arg(value_enum)]
         state: OnOff,
     },
-    /// Manual fan level (refused: this EC's user-level tables are empty; use `fan custom`)
-    Level {
-        /// 0=normal, 1..=5 user levels (0x81..0x85)
-        level: u8,
-    },
     /// Custom fan profile: your own curves for fan 1 (CPU) and fan 2 (GPU), run by the service
     Custom {
         #[command(subcommand)]
@@ -283,8 +278,8 @@ pub enum CustomFanCmd {
         #[arg(long)]
         profile: Option<String>,
     },
-    /// Run the engine in the foreground (what the service does, for testing). Stopping it any other
-    /// way than `--seconds` leaves the fans manual: run `rcc fan release`
+    /// Run the engine in the foreground (what the service does, for testing). Ctrl+C or `--seconds`
+    /// hand the fans back; waits while the service's engine runs (only one may drive the fans)
     Run {
         #[arg(long)]
         seconds: Option<u64>,
@@ -406,9 +401,30 @@ pub enum SystemCmd {
     Set { name: String, value: String },
 }
 
+/// Seconds between refreshes: finite, 0.2..=3600 (`inf` or `nan` would panic in `Duration`).
+fn parse_interval(s: &str) -> Result<f64, String> {
+    let v: f64 = s.parse().map_err(|e| format!("{e}"))?;
+    if v.is_finite() {
+        Ok(v.clamp(0.2, 3600.0))
+    } else {
+        Err("must be a finite number of seconds".into())
+    }
+}
+
+/// Commands that only read files or shipped tables: they need no hardware, so no root.
+fn needs_root(c: &Command) -> bool {
+    !matches!(
+        c,
+        Command::Rgb { cmd: RgbCmd::Effects }
+            | Command::Fan {
+                cmd: FanCmd::Curve { .. }
+            }
+    )
+}
+
 fn main() {
     let cli = Cli::parse();
-    if let Err(e) = ripple_hw::require_root(false) {
+    if let (true, Err(e)) = (needs_root(&cli.command), ripple_hw::require_root(false)) {
         eprintln!("error: {e}");
         std::process::exit(1);
     }

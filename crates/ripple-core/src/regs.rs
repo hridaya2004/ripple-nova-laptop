@@ -189,4 +189,26 @@ mod tests {
         assert_eq!(addr::BATTERY_CHARGE_LIMIT_UP, 1977);
         assert_eq!(fan_table::CPU_TEMP_UP, 3840);
     }
+
+    #[test]
+    fn only_the_known_ranges_are_writable_without_force() {
+        for (addr, known) in [
+            (0, false), (1025, false), (1026, true), (1200, true), (1201, false),
+            (1839, false), (1840, true), (2031, true), (2032, false),
+            (3839, false), (3840, true), (4095, true), (4096, false), (u16::MAX, false),
+        ] {
+            assert_eq!(is_known(addr), known, "{addr}");
+        }
+    }
+
+    #[test]
+    fn duty_clamps_and_every_percent_roundtrips() {
+        assert_eq!(duty_to_ec(150), 200);
+        assert_eq!(duty_from_ec(255), 100);
+        assert_eq!(duty_from_ec(201), 100);
+        assert_eq!(duty_from_ec(1), 0); // odd raw values round down
+        for p in 0..=100 {
+            assert_eq!(duty_from_ec(duty_to_ec(p)), p);
+        }
+    }
 }

@@ -78,18 +78,18 @@ impl FanTable {
     }
 
     /// Parse a power-limit field: `"20"` → `20.0`, `"NA"`/missing → `None`.
-    pub fn pl_watts(s: Option<&String>) -> Option<f64> {
+    pub fn pl_watts(s: Option<&str>) -> Option<f64> {
         s.as_ref()
             .filter(|v| !v.eq_ignore_ascii_case("NA") && !v.is_empty())
             .and_then(|v| v.parse().ok())
     }
 
     pub fn pl1(&self) -> Option<f64> {
-        Self::pl_watts(self.PL1.as_ref())
+        Self::pl_watts(self.PL1.as_deref())
     }
 
     pub fn pl2(&self) -> Option<f64> {
-        Self::pl_watts(self.PL2.as_ref())
+        Self::pl_watts(self.PL2.as_deref())
     }
 }
 

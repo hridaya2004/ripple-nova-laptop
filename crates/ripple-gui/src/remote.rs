@@ -57,7 +57,12 @@ fn listen_at(path: &Path, owner: Option<(u32, u32)>) -> std::io::Result<Receiver
     }
     let (tx, rx) = channel();
     std::thread::spawn(move || {
-        for conn in listener.incoming().flatten() {
+        for conn in listener.incoming() {
+            let Ok(conn) = conn else {
+                // a persistent error (out of file descriptors) must not spin this thread
+                std::thread::sleep(Duration::from_millis(200));
+                continue;
+            };
             let _ = conn.set_read_timeout(Some(Duration::from_secs(1)));
             let mut line = String::new();
             // a client sends one short line; never read more than that

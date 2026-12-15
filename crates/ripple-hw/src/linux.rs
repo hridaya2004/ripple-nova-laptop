@@ -58,6 +58,9 @@ pub fn detect_model(ec: Option<&mut (dyn EcAccess + '_)>) -> ripple_core::model:
 /// can be answered with another process's result (CLI while the GUI polls). Serialise the
 /// pair across processes. Best effort: no lock file, no lock.
 fn ec_lock() -> Option<std::fs::File> {
+    if EC_TXN.with(std::cell::Cell::get) {
+        return None; // this thread already holds it for a whole transaction
+    }
     let f = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -66,6 +69,29 @@ fn ec_lock() -> Option<std::fs::File> {
         .ok()?;
     f.lock().ok()?;
     Some(f)
+}
+
+thread_local! {
+    static EC_TXN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run a read-modify-write (or any multi-call sequence) on the EC under the cross-process lock, so
+/// the fan thread, the button thread and the GUI cannot interleave their reads and writes. Single
+/// calls inside it skip the lock (it is already ours). Nested calls are fine.
+pub fn ec_txn<T>(f: impl FnOnce() -> T) -> T {
+    if EC_TXN.with(std::cell::Cell::get) {
+        return f();
+    }
+    struct Held;
+    impl Drop for Held {
+        fn drop(&mut self) {
+            EC_TXN.with(|c| c.set(false)); // also on a panic in `f`
+        }
+    }
+    let _lock = ec_lock();
+    EC_TXN.with(|c| c.set(true));
+    let _held = Held;
+    f()
 }
 
 /// Write `method arg...` to `/proc/acpi/call` and parse the result.
@@ -185,18 +211,20 @@ fn parse_acpi_result(method: &str, out: &str) -> HwResult<u64> {
     if out.starts_with('{') {
         let inner = out.trim_start_matches('{').trim_end_matches('}');
         let mut val: u64 = 0;
-        for (i, b) in inner
-            .split(',')
-            .filter_map(|s| {
-                let s = s.trim();
-                s.strip_prefix("0x")
-                    .or_else(|| s.strip_prefix("0X"))
-                    .and_then(|h| u8::from_str_radix(h, 16).ok())
-            })
-            .take(8)
-            .enumerate()
-        {
-            val |= (b as u64) << (8 * i);
+        let mut bytes = 0;
+        for (i, tok) in inner.split(',').map(str::trim).filter(|t| !t.is_empty()).enumerate() {
+            let b = tok
+                .strip_prefix("0x")
+                .or_else(|| tok.strip_prefix("0X"))
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+                .ok_or_else(|| HwError::Other(format!("bad buffer byte '{tok}' from {method}")))?;
+            if i < 8 {
+                val |= (b as u64) << (8 * i);
+            }
+            bytes += 1;
+        }
+        if bytes == 0 {
+            return Err(HwError::Other(format!("empty buffer result from {method}")));
         }
         if val == u64::MAX {
             return Err(HwError::EcFail { addr: 0 });
@@ -400,6 +428,7 @@ impl EcAccess for AcpiCallEc {
         let full = format!("{}.ECRW", self.device);
         crate::with_retries(|| {
             match acpi_call_raw(&full, &[addr as u64, value as u64]) {
+                Ok(v) if (v as u32) == protocol::EC_FAIL => return Err(HwError::EcFail { addr }),
                 Ok(_) => {}
                 Err(HwError::EcFail { .. }) => return Err(HwError::EcFail { addr }),
                 Err(e) => return Err(e),
@@ -555,7 +584,7 @@ pub const CHARGE_PROFILES: [ChargeProfile; 3] = [
 ];
 
 /// The battery's charge mode and readings.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Battery {
     /// The `charge_types` choice, as the kernel names it (`Standard`, `Long_Life`, `Trickle`).
     pub selected: String,
@@ -1121,6 +1150,12 @@ mod tests {
         // Real /proc/acpi/call output observed on the dev box: "0x10\0".
         assert_eq!(parse_acpi_result("X", "0x10\0").unwrap(), 0x10);
         assert_eq!(parse_acpi_result("X", "0x3c\0").unwrap(), 0x3c);
+    }
+
+    #[test]
+    fn garbage_buffer_results_are_errors_not_zero() {
+        assert!(parse_acpi_result("X", "{}").is_err());
+        assert!(parse_acpi_result("X", "{zz, 0x01}").is_err());
     }
 
     #[test]

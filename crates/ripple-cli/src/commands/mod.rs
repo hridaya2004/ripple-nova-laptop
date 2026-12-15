@@ -55,21 +55,10 @@ fn err(e: HwError) -> String {
     e.to_string()
 }
 
-/// Locate the OEM package root (UserFanTables/ + RGBKeyboard.reg).
+/// The OEM package root (UserFanTables/ + RGBKeyboard.reg): only what `--oem-dir` / `RCC_OEM_DIR` says.
+/// Never searched for in the current directory: this runs as root.
 fn oem_dir(cli: &Cli) -> Option<PathBuf> {
-    if let Some(d) = &cli.oem_dir {
-        return Some(d.clone());
-    }
-    let candidates = [
-        Some(PathBuf::from("ControlCenter_4.9.47.13")),
-        // when running from target/debug
-        Some(PathBuf::from("../../ControlCenter_4.9.47.13")),
-        Some(PathBuf::from("../../../ControlCenter_4.9.47.13")),
-    ];
-    candidates
-        .into_iter()
-        .flatten()
-        .find(|p| p.join("UserFanTables").is_dir() || p.join("RGBKeyboard.reg").is_file())
+    cli.oem_dir.clone()
 }
 
 fn dmi_product() -> Option<String> {

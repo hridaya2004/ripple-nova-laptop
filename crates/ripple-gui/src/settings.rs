@@ -80,16 +80,25 @@ fn fontconfig(args: &[&str]) -> Vec<String> {
 
 /// The system default monospace family (fontconfig), first entry only.
 pub fn system_mono() -> String {
-    fontconfig(&["fc-match", "-f", "%{family}\n", "monospace"])
-        .first()
-        .and_then(|f| f.split(',').next().map(|s| s.trim().to_string()))
-        .unwrap_or_else(|| "monospace".into())
+    // asked once: every tray click builds a new window, and fc-match is a process
+    static CACHE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            fontconfig(&["fc-match", "-f", "%{family}\n", "monospace"])
+                .first()
+                .and_then(|f| f.split(',').next().map(|s| s.trim().to_string()))
+                .unwrap_or_else(|| "monospace".into())
+        })
+        .clone()
 }
 
 /// Every installed font family name (fontconfig), sorted and de-duplicated. A font can carry several
 /// ("DejaVu Sans,DejaVu Sans Condensed"); all of them select it, so all are listed.
 pub fn installed_fonts() -> Vec<String> {
-    family_names(&fontconfig(&["fc-list", ":", "family"]))
+    static CACHE: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| family_names(&fontconfig(&["fc-list", ":", "family"])))
+        .clone()
 }
 
 /// The distinct names in `fc-list : family` lines, comma separated, in case-insensitive order.
